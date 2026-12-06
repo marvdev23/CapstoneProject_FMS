@@ -1,5 +1,5 @@
 <?php
-
+use App\Http\Controllers\Admin\CustomizationApprovalController;
 use App\Http\Controllers\ProfileController;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
@@ -189,6 +189,29 @@ Route::post('/orders/items/{orderItem}/complete', [App\Http\Controllers\Admin\Or
 
     Route::resource('product-size-templates', \App\Http\Controllers\Admin\ProductSizeTemplateController::class)
     ->except(['show', 'create', 'edit']);
+
+
+Route::get(
+    'customization-approvals/pending-count',
+    [CustomizationApprovalController::class, 'pendingCount']
+)->name('customization-approvals.pending-count');
+
+
+    Route::get(
+        'customization-approvals',
+        [CustomizationApprovalController::class, 'index']
+    )->name('customization-approvals.index');
+
+    Route::post(
+        'customization-approvals/{cart}/approve',
+        [CustomizationApprovalController::class, 'approve']
+    )->name('customization-approvals.approve');
+
+    Route::post(
+        'customization-approvals/{cart}/reject',
+        [CustomizationApprovalController::class, 'reject']
+    )->name('customization-approvals.reject');
+    
 });
 
 // ==================== MANAGER ROUTES ====================

@@ -3,6 +3,7 @@ import { Head, Link, usePage, router } from '@inertiajs/react';
 import { Transition, Dialog } from '@headlessui/react';
 import ApplicationLogo from '@/Components/ApplicationLogo';
 import Dropdown from '@/Components/Dropdown';
+import NotificationBell from '@/Components/NotificationBell';
 import { useCart } from '@/Context/CartContext';
 
 // Heroicons
@@ -136,10 +137,7 @@ export default function CustomerLayout({ children, title = 'Customer Dashboard' 
                                 )}
                             </Link>
 
-                            <button className="relative p-2 rounded-full text-stone-500 hover:text-stone-800 hover:bg-stone-100/80 transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-[#C4A484]/40">
-                                <BellIcon className="h-5 w-5" />
-                                <span className="absolute top-1.5 right-1.5 block h-2 w-2 rounded-full bg-rose-500 ring-2 ring-white" />
-                            </button>
+                           <NotificationBell theme="light" />
 
                             <div className="flex items-center gap-1 pl-1">
                                 <div className="h-9 w-9 rounded-full bg-gradient-to-br from-[#C4A484] to-[#A67B5B] flex items-center justify-center text-white text-sm font-medium shadow-sm ring-2 ring-white/80">

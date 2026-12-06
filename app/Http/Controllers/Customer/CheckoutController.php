@@ -102,154 +102,175 @@ class CheckoutController extends Controller
         return response()->json($calculator->resolve((float) $lat, (float) $lng));
     }
 
-    public function store(Request $request, DeliveryFeeCalculator $calculator)
-    {
-        Log::info('[CHECKOUT] Store started', ['data' => $request->all()]);
+  public function store(Request $request, DeliveryFeeCalculator $calculator)
+{
+    Log::info('[CHECKOUT] Store started', ['data' => $request->all()]);
+
+    try {
+        $validated = $request->validate([
+            'shipping_address'    => 'required|string|max:500',
+            'notes'               => 'nullable|string',
+            'payment_method'      => 'required|in:cash_on_delivery,gcash',
+            // Optional — defaults to 50 if the client doesn't send it.
+            // Also nullable so old/stale frontends don't break.
+            'downpayment_percent' => 'nullable|numeric|min:50|max:100',
+            'selected_ids'        => 'nullable|string',
+            'latitude'            => 'required|numeric|between:-90,90',
+            'longitude'           => 'required|numeric|between:-180,180',
+        ]);
+
+        $selectedIds = $request->input('selected_ids', '');
+        $selectedIds = $selectedIds ? explode(',', $selectedIds) : [];
+
+        $cartItems = $this->getCartItems()->filter(fn ($i) => $i->product !== null);
+
+        if (!empty($selectedIds)) {
+            $cartItems = $cartItems->filter(fn ($i) => in_array($i->id, $selectedIds));
+        }
+
+        if ($cartItems->isEmpty()) {
+            return back()->withErrors(['error' => 'No items selected for purchase.']);
+        }
+
+        $subtotal = $cartItems->sum(function ($item) {
+            $unitPrice = (float) ($item->variant?->price ?? $item->product->price)
+                       + (float) ($item->product->labor_cost ?? 0);
+            return $unitPrice * $item->quantity;
+        });
+
+        $customizationSurcharge = $cartItems->sum(
+            fn ($i) => (float) ($i->customization_surcharge ?? 0)
+        );
+
+        // ── Server-authoritative delivery fee ──
+        $deliveryResult = $calculator->resolve(
+            (float) $validated['latitude'],
+            (float) $validated['longitude']
+        );
+
+        if (!$deliveryResult['deliverable']) {
+            return back()->withErrors([
+                'error' => "We cannot deliver to this location. It is {$deliveryResult['distance_km']} km from our store, which is outside our delivery range.",
+            ]);
+        }
+
+        $deliveryFee   = (float) $deliveryResult['fee'];
+        $deliveryLabel = $deliveryResult['tier']['label'] ?? null;
+
+        $total = $subtotal + $customizationSurcharge + $deliveryFee;
+
+        // ── Flexible downpayment (50%–100%) ──
+        $paymentMethod = $validated['payment_method'];
+
+        if ($paymentMethod === 'cash_on_delivery') {
+            $downpaymentPercent = (float) ($validated['downpayment_percent'] ?? 50);
+            $downpaymentPercent = min(100, max(50, $downpaymentPercent));
+            $amount       = $total * ($downpaymentPercent / 100);
+            $paymentType  = ($downpaymentPercent >= 100) ? 'full_payment' : 'down_payment';
+        } else {
+            $downpaymentPercent = 100;
+            $amount             = $total;
+            $paymentType        = 'full_payment';
+        }
+
+        $amountInCentavos = (int) round($amount * 100);
+
+        Log::info('[CHECKOUT] Computed', [
+            'subtotal'            => $subtotal,
+            'surcharge'           => $customizationSurcharge,
+            'delivery'            => $deliveryFee,
+            'distance_km'         => $deliveryResult['distance_km'],
+            'tier'                => $deliveryLabel,
+            'total'               => $total,
+            'payment_method'      => $paymentMethod,
+            'downpayment_percent' => $downpaymentPercent,
+            'amount'              => $amount,
+            'payment_type'        => $paymentType,
+        ]);
 
         try {
-            $validated = $request->validate([
-                'shipping_address' => 'required|string|max:500',
-                'notes'            => 'nullable|string',
-                'payment_method'   => 'required|in:cash_on_delivery,gcash',
-                'selected_ids'     => 'nullable|string',
-                'latitude'         => 'required|numeric|between:-90,90',
-                'longitude'        => 'required|numeric|between:-180,180',
-            ]);
-
-            $selectedIds = $request->input('selected_ids', '');
-            $selectedIds = $selectedIds ? explode(',', $selectedIds) : [];
-
-            $cartItems = $this->getCartItems()->filter(fn ($i) => $i->product !== null);
-
-            if (!empty($selectedIds)) {
-                $cartItems = $cartItems->filter(fn ($i) => in_array($i->id, $selectedIds));
-            }
-
-            if ($cartItems->isEmpty()) {
-                return back()->withErrors(['error' => 'No items selected for purchase.']);
-            }
-
-            $subtotal = $cartItems->sum(function ($item) {
-                $unitPrice = (float) ($item->variant?->price ?? $item->product->price)
-                           + (float) ($item->product->labor_cost ?? 0);
-                return $unitPrice * $item->quantity;
-            });
-
-            $customizationSurcharge = $cartItems->sum(
-                fn ($i) => (float) ($i->customization_surcharge ?? 0)
-            );
-
-            // ── Server-authoritative delivery fee ──
-            $deliveryResult = $calculator->resolve(
-                (float) $validated['latitude'],
-                (float) $validated['longitude']
-            );
-
-            if (!$deliveryResult['deliverable']) {
-                return back()->withErrors([
-                    'error' => "We cannot deliver to this location. It is {$deliveryResult['distance_km']} km from our store, which is outside our delivery range.",
-                ]);
-            }
-
-            $deliveryFee = (float) $deliveryResult['fee'];
-            $deliveryLabel = $deliveryResult['tier']['label'] ?? null;
-
-            $total = $subtotal + $customizationSurcharge + $deliveryFee;
-
-            $paymentMethod = $validated['payment_method'];
-            $paymentType   = ($paymentMethod === 'cash_on_delivery') ? 'down_payment' : 'full_payment';
-            $amount        = ($paymentMethod === 'cash_on_delivery') ? $total * 0.5 : $total;
-            $amountInCentavos = (int) ($amount * 100);
-
-            Log::info('[CHECKOUT] Computed', [
-                'subtotal'     => $subtotal,
-                'surcharge'    => $customizationSurcharge,
-                'delivery'     => $deliveryFee,
-                'distance_km'  => $deliveryResult['distance_km'],
-                'tier'         => $deliveryLabel,
-                'total'        => $total,
-            ]);
-
-            try {
-                $this->assertMaterialsAvailable($cartItems);
-            } catch (\Exception $e) {
-                return back()->withErrors(['error' => $e->getMessage()]);
-            }
-
-            $secretKey = config('services.paymongo.secret_key');
-            if (empty($secretKey)) {
-                throw new \Exception('PayMongo secret key is not configured');
-            }
-
-            $successUrl = route('customer.payment.success');
-            $cancelUrl  = route('customer.payment.cancel');
-
-            $paymongoClient = new Client([
-                'base_uri' => 'https://api.paymongo.com/v2/',
-                'auth'     => [$secretKey, ''],
-                'verify'   => false,
-            ]);
-
-            $referenceNumber = 'ORD-' . date('Ymd') . '-' . uniqid();
-
-            $metadata = [
-                'user_id'          => Auth::id(),
-                'selected_ids'     => implode(',', $selectedIds),
-                'delivery_zone'    => $deliveryLabel,           // tier label
-                'delivery_fee'     => $deliveryFee,
-                'distance_km'      => $deliveryResult['distance_km'],
-                'shipping_address' => $validated['shipping_address'],
-                'notes'            => $validated['notes'] ?? '',
-                'payment_method'   => $paymentMethod,
-                'payment_type'     => $paymentType,
-                'total_amount'     => $total,
-                'downpayment_amount' => ($paymentMethod === 'cash_on_delivery') ? $amount : null,
-                'latitude'         => (float) $validated['latitude'],
-                'longitude'        => (float) $validated['longitude'],
-            ];
-
-            $payload = [
-                'data' => ['attributes' => [
-                    'line_items' => [[
-                        'name' => 'Order #' . $referenceNumber,
-                        'amount' => $amountInCentavos,
-                        'currency' => 'PHP',
-                        'quantity' => 1,
-                    ]],
-                    'payment_method_types' => ['card', 'gcash', 'paymaya'],
-                    'success_url'          => $successUrl,
-                    'cancel_url'           => $cancelUrl,
-                    'reference_number'     => $referenceNumber,
-                    'metadata'             => $metadata,
-                    'send_email_receipt'   => true,
-                ]],
-            ];
-
-            $response = $paymongoClient->post('checkout_sessions', ['json' => $payload]);
-            $responseData = json_decode($response->getBody(), true);
-            $checkoutUrl      = $responseData['data']['attributes']['checkout_url'] ?? null;
-            $checkoutSessionId = $responseData['data']['id'] ?? null;
-
-            if (!$checkoutUrl) {
-                throw new \Exception('Failed to create checkout session.');
-            }
-
-            session([
-                'paymongo_checkout_session_id' => $checkoutSessionId,
-                'paymongo_checkout_metadata'   => $metadata,
-            ]);
-            session()->save();
-
-            $cookie = cookie('paymongo_checkout_session_id', $checkoutSessionId, 60);
-
-            return Inertia::location($checkoutUrl)->withCookie($cookie);
-        } catch (\Illuminate\Validation\ValidationException $e) {
-            return back()->withErrors($e->errors());
+            $this->assertMaterialsAvailable($cartItems);
         } catch (\Exception $e) {
-            Log::error('[CHECKOUT] Error', ['message' => $e->getMessage()]);
-            return back()->withErrors(['error' => 'Unable to process payment. ' . $e->getMessage()]);
+            return back()->withErrors(['error' => $e->getMessage()]);
         }
+
+        $secretKey = config('services.paymongo.secret_key');
+        if (empty($secretKey)) {
+            throw new \Exception('PayMongo secret key is not configured');
+        }
+
+        $successUrl = route('customer.payment.success');
+        $cancelUrl  = route('customer.payment.cancel');
+
+        $paymongoClient = new Client([
+            'base_uri' => 'https://api.paymongo.com/v2/',
+            'auth'     => [$secretKey, ''],
+            'verify'   => false,
+        ]);
+
+        $referenceNumber = 'ORD-' . date('Ymd') . '-' . uniqid();
+
+        $metadata = [
+            'user_id'             => Auth::id(),
+            'selected_ids'        => implode(',', $selectedIds),
+            'delivery_zone'       => $deliveryLabel,
+            'delivery_fee'        => $deliveryFee,
+            'distance_km'         => $deliveryResult['distance_km'],
+            'shipping_address'    => $validated['shipping_address'],
+            'notes'               => $validated['notes'] ?? '',
+            'payment_method'      => $paymentMethod,
+            'payment_type'        => $paymentType,
+            'downpayment_percent' => $downpaymentPercent,
+            'downpayment_amount'  => $amount,
+            'total_amount'        => $total,
+            'latitude'            => (float) $validated['latitude'],
+            'longitude'           => (float) $validated['longitude'],
+        ];
+
+        $payload = [
+            'data' => ['attributes' => [
+                'line_items' => [[
+                    'name'     => 'Order #' . $referenceNumber,
+                    'amount'   => $amountInCentavos,
+                    'currency' => 'PHP',
+                    'quantity' => 1,
+                ]],
+                'payment_method_types' => ['card', 'gcash', 'paymaya'],
+                'success_url'          => $successUrl,
+                'cancel_url'           => $cancelUrl,
+                'reference_number'     => $referenceNumber,
+                'metadata'             => $metadata,
+                'send_email_receipt'   => true,
+            ]],
+        ];
+
+        $response = $paymongoClient->post('checkout_sessions', ['json' => $payload]);
+        $responseData = json_decode($response->getBody(), true);
+        $checkoutUrl       = $responseData['data']['attributes']['checkout_url'] ?? null;
+        $checkoutSessionId = $responseData['data']['id'] ?? null;
+
+        if (!$checkoutUrl) {
+            throw new \Exception('Failed to create checkout session.');
+        }
+
+        session([
+            'paymongo_checkout_session_id' => $checkoutSessionId,
+            'paymongo_checkout_metadata'   => $metadata,
+        ]);
+        session()->save();
+
+        $cookie = cookie('paymongo_checkout_session_id', $checkoutSessionId, 60);
+
+        return Inertia::location($checkoutUrl)->withCookie($cookie);
+    } catch (\Illuminate\Validation\ValidationException $e) {
+        return back()->withErrors($e->errors());
+    } catch (\Exception $e) {
+        Log::error('[CHECKOUT] Error', ['message' => $e->getMessage()]);
+        return back()->withErrors(['error' => 'Unable to process payment. ' . $e->getMessage()]);
     }
+}
+
+
 
     private function getCartItems()
     {

@@ -24,28 +24,43 @@ class FinanceController extends Controller
             $period = 'month';
         }
 
-        [$start, $end] = $this->getDateRange($period);
+        // ─── Date override ─────────────────────────────────────────
+        // A specific `date` collapses [start, end] to that single day.
+        $dateParam    = $request->get('date');
+        $selectedDate = null;
 
-        // ─── CURRENT BALANCE (always all-time) ───
-$allTimeReceived = (float) Payment::where('status', 'paid')->sum('amount');
-$allTimeExpenses = (float) Expense::sum('amount');
-$totalCapital    = (float) BusinessCapital::sum('amount');
+        if (!empty($dateParam)) {
+            try {
+                $selectedDate = Carbon::parse($dateParam)->startOfDay();
+            } catch (\Exception $e) {
+                $selectedDate = null;
+            }
+        }
 
-// Cash on hand = Capital injected + Payments received − Expenses paid.
-// Initial capital is treated as starting funds, not income.
-$currentBalance  = $totalCapital + $allTimeReceived - $allTimeExpenses;
+        if ($selectedDate) {
+            $start = $selectedDate->copy()->startOfDay();
+            $end   = $selectedDate->copy()->endOfDay();
+        } else {
+            [$start, $end] = $this->getDateRange($period);
+        }
 
+        // ─── CURRENT BALANCE (always all-time) ─────────────────────
+        $allTimeReceived = (float) Payment::where('status', 'paid')->sum('amount');
+        $allTimeExpenses = (float) Expense::sum('amount');
+        $totalCapital    = (float) BusinessCapital::sum('amount');
 
+        // Cash on hand = Capital injected + Payments received − Expenses paid.
+        $currentBalance = $totalCapital + $allTimeReceived - $allTimeExpenses;
 
-        // ─── BASE QUERIES (period-filtered) ───
+        // ─── BASE QUERIES (date- or period-filtered) ───────────────
         $ordersBase   = Order::query();
         $paymentsBase = Payment::where('status', 'paid');
         $expensesBase = Expense::query();
 
         if ($start && $end) {
-            $ordersBase->whereBetween('created_at',    [$start, $end]);
-            $paymentsBase->whereBetween('paid_at',     [$start, $end]);
-            $expensesBase->whereBetween('expense_date',[$start, $end]);
+            $ordersBase->whereBetween('created_at',     [$start, $end]);
+            $paymentsBase->whereBetween('paid_at',      [$start, $end]);
+            $expensesBase->whereBetween('expense_date', [$start, $end]);
         }
 
         // ─── 1. SALES ───
@@ -94,48 +109,62 @@ $currentBalance  = $totalCapital + $allTimeReceived - $allTimeExpenses;
                 'total'    => (float) $row->total,
             ]);
 
-        // ─── 5. LABOR COST (completed production only) ───
-        $laborQuery = OrderItem::whereNotNull('labor_cost')
-            ->where('labor_status', 'completed')
-            ->whereHas('order', fn ($q) => $q->whereNotIn('status', ['cancelled']));
+       // ─── 5. LABOR COST ──────────────────────────────────────
+// Aligned with summarizeBuckets() (the chart) so the summary
+// card and the chart always use the same definition of "labor".
+//
+// The true "labor is done" signal is order-level:
+//   production_stage = 'completed'   (set by Admin completeProduction)
+//   OR status IN (shipped, delivered, completed)
+//
+// We do NOT filter by OrderItem.labor_status or labor_completed_at
+// here — those can drift out of sync with the order's real state
+// (and are what caused the card to show ₱0.00 while the chart showed
+// the correct total).
+$laborQuery = OrderItem::whereNotNull('labor_cost')
+    ->whereHas('order', function ($q) use ($start, $end) {
+        $q->whereNotIn('status', ['cancelled'])
+          ->where(function ($sub) {
+              $sub->where('production_stage', 'completed')
+                  ->orWhereIn('status', ['shipped', 'delivered', 'completed']);
+          });
 
         if ($start && $end) {
-            $laborQuery->whereBetween('labor_completed_at', [$start, $end]);
+            $q->whereBetween('created_at', [$start, $end]);
         }
+    });
 
-        $totalLaborCost = (float) $laborQuery->sum('labor_cost');
-        $laborItemCount = (int) $laborQuery->count();
+$totalLaborCost = (float) (clone $laborQuery)->sum('labor_cost');
+$laborItemCount = (int)   (clone $laborQuery)->count();
 
-        // ─── 6. LABOR BY PRODUCT (for variance) ───
-        $laborByProduct = OrderItem::whereNotNull('labor_cost')
-            ->where('labor_status', 'completed')
-            ->when($start && $end, fn ($q) =>
-                $q->whereBetween('labor_completed_at', [$start, $end])
-            )
-            ->with('product:id,name,labor_cost')
-            ->get()
-            ->groupBy('product_id')
-            ->map(function ($items) {
-                $product = $items->first()->product;
-                $estimated = (float) ($product->labor_cost ?? 0);
-                $actualAvg = (float) $items->avg('labor_cost');
+// ─── 6. LABOR BY PRODUCT (variance) ─────────────────────
+$laborByProduct = (clone $laborQuery)
+    ->with('product:id,name,labor_cost')
+    ->get()
+    ->groupBy('product_id')
+    ->map(function ($items) {
+        $product   = $items->first()->product;
+        $estimated = (float) ($product->labor_cost ?? 0);
+        $actualAvg = (float) $items->avg('labor_cost');
 
-                return [
-                    'product_id'      => $product?->id,
-                    'product_name'    => $product?->name ?? 'Unknown',
-                    'orders_count'    => $items->count(),
-                    'estimated_labor' => $estimated,
-                    'actual_avg'      => round($actualAvg, 2),
-                    'variance'        => round($actualAvg - $estimated, 2),
-                ];
-            })
-            ->values();
+        return [
+            'product_id'      => $product?->id,
+            'product_name'    => $product?->name ?? 'Unknown',
+            'orders_count'    => $items->count(),
+            'estimated_labor' => $estimated,
+            'actual_avg'      => round($actualAvg, 2),
+            'variance'        => round($actualAvg - $estimated, 2),
+        ];
+    })
+    ->values();
 
         // ─── 7. NET PROFIT ───
         $netProfit = $totalSales - $totalExpenses - $totalLaborCost;
 
-        // ─── 8. TREND ───
-        $trend = $this->getTrend($period);
+        // ─── 8. TREND (7 days around the chosen date, else period) ───
+        $trend = $selectedDate
+            ? $this->getDailyTrend($selectedDate)
+            : $this->getTrend($period);
 
         // ─── 9. RECENT EXPENSES ───
         $recentQuery = Expense::with('recorder')->orderByDesc('expense_date');
@@ -145,21 +174,23 @@ $currentBalance  = $totalCapital + $allTimeReceived - $allTimeExpenses;
         $recentExpenses = $recentQuery->limit(10)->get();
 
         return Inertia::render('Manager/Finance/Index', [
-            'period' => $period,
-           'summary' => [
-    'currentBalance'    => $currentBalance,
-    'totalCapital'      => $totalCapital,   // ← ADD THIS
-    'totalSales'        => $totalSales,
-    'bookedSales'       => $bookedSales,
-    'totalReceived'     => $totalReceived,
-    'gcashPayments'     => $gcashPayments,
-    'cashPayments'      => $cashPayments,
-    'remainingPayments' => $remainingPayments,
-    'totalExpenses'     => $totalExpenses,
-    'totalLaborCost'    => $totalLaborCost,
-    'laborItemCount'    => $laborItemCount,
-    'netProfit'         => $netProfit,
-],
+            'period'       => $period,
+            'selectedDate' => $selectedDate?->toDateString(),
+            'mode'         => $selectedDate ? 'date' : 'period',
+            'summary' => [
+                'currentBalance'    => $currentBalance,
+                'totalCapital'      => $totalCapital,
+                'totalSales'        => $totalSales,
+                'bookedSales'       => $bookedSales,
+                'totalReceived'     => $totalReceived,
+                'gcashPayments'     => $gcashPayments,
+                'cashPayments'      => $cashPayments,
+                'remainingPayments' => $remainingPayments,
+                'totalExpenses'     => $totalExpenses,
+                'totalLaborCost'    => $totalLaborCost,
+                'laborItemCount'    => $laborItemCount,
+                'netProfit'         => $netProfit,
+            ],
             'expensesByCategory' => $expensesByCategory,
             'laborByProduct'     => $laborByProduct,
             'monthlyTrend'       => $trend,
@@ -167,9 +198,7 @@ $currentBalance  = $totalCapital + $allTimeReceived - $allTimeExpenses;
         ]);
     }
 
-
-
-        /**
+    /**
      * Record a capital injection (initial or additional).
      */
     public function storeCapital(Request $request)
@@ -179,9 +208,8 @@ $currentBalance  = $totalCapital + $allTimeReceived - $allTimeExpenses;
             'description' => 'nullable|string|max:255',
         ]);
 
-        // Auto-describe the first entry as "Initial Capital" if no description given
-        $isFirstEntry  = BusinessCapital::count() === 0;
-        $defaultDesc   = $isFirstEntry ? 'Initial Capital' : 'Additional Capital';
+        $isFirstEntry = BusinessCapital::count() === 0;
+        $defaultDesc  = $isFirstEntry ? 'Initial Capital' : 'Additional Capital';
 
         BusinessCapital::create([
             'amount'      => $validated['amount'],
@@ -269,6 +297,35 @@ $currentBalance  = $totalCapital + $allTimeReceived - $allTimeExpenses;
                 break;
         }
 
+        return $this->summarizeBuckets($buckets);
+    }
+
+    /**
+     * 7-day trend ending on the selected date (inclusive).
+     * Used when the admin picks a specific day so the chart still
+     * shows useful context around that day.
+     */
+    private function getDailyTrend(Carbon $anchor): array
+    {
+        $buckets = [];
+        for ($i = 6; $i >= 0; $i--) {
+            $d = $anchor->copy()->subDays($i);
+            $buckets[] = [
+                'label' => $d->format('M j'),
+                'start' => $d->copy()->startOfDay(),
+                'end'   => $d->copy()->endOfDay(),
+            ];
+        }
+
+        return $this->summarizeBuckets($buckets);
+    }
+
+    /**
+     * Shared per-bucket aggregation for both the period and the
+     * daily trend helpers, so the totals always match.
+     */
+    private function summarizeBuckets(array $buckets): array
+    {
         $trend = [];
         foreach ($buckets as $b) {
             $income = (float) Payment::where('status', 'paid')
@@ -278,16 +335,16 @@ $currentBalance  = $totalCapital + $allTimeReceived - $allTimeExpenses;
             $expense = (float) Expense::whereBetween('expense_date', [$b['start'], $b['end']])
                 ->sum('amount');
 
-           $labor = (float) OrderItem::whereNotNull('labor_cost')
-    ->whereHas('order', function ($q) use ($b) {
-        $q->whereNotIn('status', ['cancelled'])
-          ->where(function ($sub) {
-              $sub->where('production_stage', 'completed')
-                  ->orWhereIn('status', ['shipped', 'delivered', 'completed']);
-          })
-          ->whereBetween('created_at', [$b['start'], $b['end']]);
-    })
-    ->sum('labor_cost');
+            $labor = (float) OrderItem::whereNotNull('labor_cost')
+                ->whereHas('order', function ($q) use ($b) {
+                    $q->whereNotIn('status', ['cancelled'])
+                      ->where(function ($sub) {
+                          $sub->where('production_stage', 'completed')
+                              ->orWhereIn('status', ['shipped', 'delivered', 'completed']);
+                      })
+                      ->whereBetween('created_at', [$b['start'], $b['end']]);
+                })
+                ->sum('labor_cost');
 
             $trend[] = [
                 'label'   => $b['label'],
@@ -301,8 +358,7 @@ $currentBalance  = $totalCapital + $allTimeReceived - $allTimeExpenses;
         return $trend;
     }
 
-
-        /**
+    /**
      * Printable financial report page.
      */
     public function report(Request $request)
@@ -312,12 +368,31 @@ $currentBalance  = $totalCapital + $allTimeReceived - $allTimeExpenses;
             $period = 'month';
         }
 
-        [$start, $end] = $this->getDateRange($period);
+        $dateParam    = $request->get('date');
+        $selectedDate = null;
 
-        return Inertia::render(
-            'Manager/Finance/Report',
-            $this->buildReportData($period, $start, $end)
-        );
+        if (!empty($dateParam)) {
+            try {
+                $selectedDate = Carbon::parse($dateParam)->startOfDay();
+            } catch (\Exception $e) {
+                $selectedDate = null;
+            }
+        }
+
+        if ($selectedDate) {
+            $start       = $selectedDate->copy()->startOfDay();
+            $end         = $selectedDate->copy()->endOfDay();
+            $periodLabel = $selectedDate->format('F j, Y');
+        } else {
+            [$start, $end] = $this->getDateRange($period);
+            $periodLabel   = $this->getPeriodLabel($period);
+        }
+
+        $data = $this->buildReportData($period, $start, $end);
+        $data['periodLabel']  = $periodLabel;
+        $data['selectedDate'] = $selectedDate?->toDateString();
+
+        return Inertia::render('Manager/Finance/Report', $data);
     }
 
     /**
@@ -325,13 +400,11 @@ $currentBalance  = $totalCapital + $allTimeReceived - $allTimeExpenses;
      */
     private function buildReportData(string $period, $start, $end): array
     {
-        // Categories that we treat as "material / purchase" expenses
-        // (everything else is treated as operating expense).
-       $materialCategories = [
-    'supplier_purchase',                       // ← what recordPurchase() writes
-    'materials', 'raw_materials', 'material',
-    'supplies', 'purchase', 'purchases', 'procurement',
-];
+        $materialCategories = [
+            'supplier_purchase',
+            'materials', 'raw_materials', 'material',
+            'supplies', 'purchase', 'purchases', 'procurement',
+        ];
 
         // ─── SALES ─────────────────────────────────────────────
         $ordersBase = Order::query();
@@ -421,69 +494,41 @@ $currentBalance  = $totalCapital + $allTimeReceived - $allTimeExpenses;
         $otherExpensesTotal    = $totalExpenses - $materialExpensesTotal;
 
         // ─── LABOR ─────────────────────────────────────────────
-      // ─── 5. LABOR COST (completed production only) ───
-// ─── LABOR ─────────────────────────────────────────────
-// ─── LABOR ─────────────────────────────────────────────
-$laborQuery = OrderItem::whereNotNull('labor_cost')
-    ->whereHas('order', function ($q) use ($start, $end) {
-        $q->whereNotIn('status', ['cancelled'])
-          ->where(function ($sub) {
-              $sub->where('production_stage', 'completed')
-                  ->orWhereIn('status', ['shipped', 'delivered', 'completed']);
-          });
+        $laborQuery = OrderItem::whereNotNull('labor_cost')
+            ->whereHas('order', function ($q) use ($start, $end) {
+                $q->whereNotIn('status', ['cancelled'])
+                  ->where(function ($sub) {
+                      $sub->where('production_stage', 'completed')
+                          ->orWhereIn('status', ['shipped', 'delivered', 'completed']);
+                  });
 
-        if ($start && $end) {
-            $q->whereBetween('created_at', [$start, $end]);
-        }
-    });
+                if ($start && $end) {
+                    $q->whereBetween('created_at', [$start, $end]);
+                }
+            });
 
-$laborItems     = $laborQuery->with('product:id,name,labor_cost')->get();
-$totalLaborCost = (float) $laborItems->sum('labor_cost');
-$laborItemCount = $laborItems->count();
+        $totalLaborCost = (float) (clone $laborQuery)->sum('labor_cost');
+        $laborItemCount = (int)   (clone $laborQuery)->count();
 
-// ─── 6. LABOR BY PRODUCT (for variance) ───
-// ─── 5. LABOR COST (labor on orders that finished production) ───
-// The real "labor is done" signal is orders.production_stage = 'completed'
-// (set by Admin's completeProduction). We also count shipped/delivered/
-// completed orders since they obviously finished production.
-$laborQuery = OrderItem::whereNotNull('labor_cost')
-    ->whereHas('order', function ($q) use ($start, $end) {
-        $q->whereNotIn('status', ['cancelled'])
-          ->where(function ($sub) {
-              $sub->where('production_stage', 'completed')
-                  ->orWhereIn('status', ['shipped', 'delivered', 'completed']);
-          });
+        $laborByProduct = (clone $laborQuery)
+            ->with('product:id,name,labor_cost')
+            ->get()
+            ->groupBy('product_id')
+            ->map(function ($items) {
+                $product   = $items->first()->product;
+                $estimated = (float) ($product->labor_cost ?? 0);
+                $actualAvg = (float) $items->avg('labor_cost');
 
-        if ($start && $end) {
-            $q->whereBetween('created_at', [$start, $end]);
-        }
-    });
-
-$totalLaborCost = (float) (clone $laborQuery)->sum('labor_cost');
-$laborItemCount = (int) (clone $laborQuery)->count();
-
-// ─── 6. LABOR BY PRODUCT (for variance) ───
-$laborByProduct = (clone $laborQuery)
-    ->with('product:id,name,labor_cost')
-    ->get()
-    ->groupBy('product_id')
-    ->map(function ($items) {
-        $product = $items->first()->product;
-        $estimated = (float) ($product->labor_cost ?? 0);
-        $actualAvg = (float) $items->avg('labor_cost');
-
-        return [
-            'product_id'      => $product?->id,
-            'product_name'    => $product?->name ?? 'Unknown',
-            'orders_count'    => $items->count(),
-            'estimated_labor' => $estimated,
-            'actual_avg'      => round($actualAvg, 2),
-            'variance'        => round($actualAvg - $estimated, 2),
-        ];
-    })
-    ->values();
-
-
+                return [
+                    'product_id'      => $product?->id,
+                    'product_name'    => $product?->name ?? 'Unknown',
+                    'orders_count'    => $items->count(),
+                    'estimated_labor' => $estimated,
+                    'actual_avg'      => round($actualAvg, 2),
+                    'variance'        => round($actualAvg - $estimated, 2),
+                ];
+            })
+            ->values();
 
         // ─── PROFIT ────────────────────────────────────────────
         $grossProfit  = $totalSales - $materialExpensesTotal - $totalLaborCost;
@@ -545,7 +590,4 @@ $laborByProduct = (clone $laborQuery)
             default => 'This Month',
         };
     }
-
-
-
 }

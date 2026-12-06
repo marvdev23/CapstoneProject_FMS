@@ -12,7 +12,57 @@ import {
     ArrowLeftIcon,
     CubeIcon,
     WrenchIcon,
+    LockClosedIcon,
 } from '@heroicons/react/24/outline';
+import { formatPrice } from '@/Utils/formatPrice';
+import FurniturePreview from '@/Components/FurniturePreview';
+
+/* ══════════════════════════════════════════════════════════════
+ *  TEMPORARY DEBUG PANEL — collapsed by default, delete when done
+ * ══════════════════════════════════════════════════════════════ */
+function DebugPanel({ product, selectedVariant, compositorLayers, customizationData }) {
+    const [open, setOpen] = useState(false);
+    if (!open) {
+        return (
+            <button
+                onClick={() => setOpen(true)}
+                className="absolute top-2 left-2 z-50 bg-amber-500 text-white text-[10px] px-2 py-1 rounded font-bold"
+            >
+                🐞
+            </button>
+        );
+    }
+    return (
+        <div className="absolute top-2 left-2 z-50 bg-black/85 text-white text-[10px] p-2 rounded font-mono max-w-sm leading-tight">
+            <div className="flex justify-between items-center mb-1">
+                <span className="text-amber-300 font-bold">🐞 DEBUG</span>
+                <button onClick={() => setOpen(false)} className="text-white/60 hover:text-white">✕</button>
+            </div>
+            <div>variant: <span className="text-emerald-300">{selectedVariant?.name} (#{selectedVariant?.id})</span></div>
+            <div>base_image_path: <span className={selectedVariant?.base_image_path ? 'text-emerald-300' : 'text-rose-400'}>
+                {String(selectedVariant?.base_image_path)}
+            </span></div>
+            <div>canvas: <span className="text-emerald-300">{String(product.canvas_width)} × {String(product.canvas_height)}</span></div>
+            <div>layers: <span className={compositorLayers.length > 0 ? 'text-emerald-300' : 'text-rose-400'}>
+                {compositorLayers.length}
+            </span></div>
+            {compositorLayers.map((l, i) => (
+                <div key={i} className="truncate text-[9px] text-emerald-300">L{i}: {l}</div>
+            ))}
+            <div className="mt-1 pt-1 border-t border-white/20 text-[9px]">
+                {(product.parts || []).map(p => {
+                    const c = customizationData[p.id] || {};
+                    const d = p.designs?.find(x => x.id === c.design_id);
+                    return (
+                        <div key={p.id} className="truncate">
+                            {p.name}: <span className="text-emerald-300">{d?.name ?? '—'}</span>
+                        </div>
+                    );
+                })}
+            </div>
+        </div>
+    );
+}
 
 /* ══════════════════════════════════════════════════════════════
  *  OPTIMIZED SUB-COMPONENTS
@@ -32,7 +82,7 @@ const MainProductImage = memo(({ src, alt, fallbackSrc }) => {
     );
 });
 
-const DesignGallery = memo(({ designs, selectedId, onSelect }) => {
+const DesignGallery = memo(({ designs, selectedId, onSelect, disabled }) => {
     if (!designs || designs.length === 0) return null;
 
     return (
@@ -51,10 +101,11 @@ const DesignGallery = memo(({ designs, selectedId, onSelect }) => {
                     return (
                         <button
                             key={design.id}
-                            onClick={() => onSelect(design.id)}
+                            onClick={() => !disabled && onSelect(design.id)}
+                            disabled={disabled}
                             className={`relative text-left rounded-xl overflow-hidden border-2 transition-all ${
                                 isSelected ? 'border-[#6F4E37] shadow-md ring-2 ring-[#6F4E37]/20' : 'border-gray-200 hover:border-gray-300'
-                            }`}
+                            } ${disabled ? 'opacity-50 cursor-not-allowed' : ''}`}
                         >
                             <div className="aspect-[4/3] bg-gray-100 relative">
                                 {design.image_path ? (
@@ -73,7 +124,7 @@ const DesignGallery = memo(({ designs, selectedId, onSelect }) => {
                                 <div className="mt-1 flex items-center justify-between">
                                     <span className="text-[10px] text-gray-500">{design.is_default ? 'Standard' : 'Premium'}</span>
                                     <span className={`text-xs font-bold ${cost > 0 ? 'text-emerald-600' : 'text-gray-400'}`}>
-                                        {cost > 0 ? `+₱${cost.toFixed(2)}` : 'Included'}
+                                        {cost > 0 ? `+${formatPrice(cost)}` : 'Included'}
                                     </span>
                                 </div>
                                 {laborCost > 0 && (
@@ -82,7 +133,7 @@ const DesignGallery = memo(({ designs, selectedId, onSelect }) => {
                                             <WrenchIcon className="h-2.5 w-2.5" /> Labor
                                         </span>
                                         <span className="text-[10px] font-semibold text-amber-700">
-                                            +₱{laborCost.toFixed(2)}
+                                            +{formatPrice(laborCost)}
                                         </span>
                                     </div>
                                 )}
@@ -95,48 +146,56 @@ const DesignGallery = memo(({ designs, selectedId, onSelect }) => {
     );
 });
 
-const DimensionSlider = memo(({ field, standard, min, max, value, pricePerInch, onChange, unitShort }) => {
-    const [localValue, setLocalValue] = useState(value);
+const DimensionSlider = memo(({ field, standard, min, max, value, pricePerInch, onChange, unitShort, disabled }) => {
+    const intStandard = Math.round(Number(standard) || 0);
+    const intMin = Math.max(0, Math.floor(Number(min) || 0));
+    const safeIntMax = Number.isFinite(Number(max)) ? Math.ceil(Number(max)) : intMin + 100;
+    const intMax = Math.max(intMin, safeIntMax);
+    const intValue = Math.min(intMax, Math.max(intMin, Math.round(Number(value) || intMin)));
+
+    const [localValue, setLocalValue] = useState(intValue);
 
     useEffect(() => {
-        setLocalValue(value);
-    }, [value]);
+        setLocalValue(intValue);
+    }, [intValue]);
 
     const handleSliderChange = (e) => {
+        if (disabled) return;
         const val = parseInt(e.target.value, 10);
         setLocalValue(val);
         onChange(val);
     };
 
-    const increase = Math.max(0, localValue - standard);
+    const increase = Math.max(0, localValue - intStandard);
     const addedCost = increase * pricePerInch;
 
     return (
-        <div className="space-y-3">
+        <div className={`space-y-3 ${disabled ? 'opacity-60' : ''}`}>
             <div className="flex items-end justify-between">
                 <label className="text-sm font-medium text-gray-700 capitalize">{field}</label>
                 <div className="text-right">
                     <span className="text-sm font-bold text-gray-900">{localValue} {unitShort}</span>
-                    {addedCost > 0 && (
+                    {addedCost > 0 && !disabled && (
                         <span className="block text-xs font-semibold text-emerald-600">
-                            +₱{addedCost.toFixed(2)} ({increase}" extra)
+                            +{formatPrice(addedCost)} ({increase}" extra)
                         </span>
                     )}
                 </div>
             </div>
 
             <div className="flex items-center gap-4">
-                <span className="text-xs text-gray-400 w-8 text-right">{min}</span>
+                <span className="text-xs text-gray-400 w-8 text-right">{intMin}</span>
                 <input
                     type="range"
-                    min={min}
-                    max={max}
+                    min={intMin}
+                    max={intMax}
                     step="1"
                     value={localValue}
                     onChange={handleSliderChange}
-                    className="flex-1 h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-[#6F4E37]"
+                    disabled={disabled}
+                    className="flex-1 h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-[#6F4E37] disabled:cursor-not-allowed"
                 />
-                <span className="text-xs text-gray-400 w-8">{max}</span>
+                <span className="text-xs text-gray-400 w-8">{intMax}</span>
             </div>
         </div>
     );
@@ -168,6 +227,7 @@ export default function Show({ product, units, cartItem = null }) {
         cartItem?.customization_data?.finish_option ?? 'ordinary'
     );
     const [customizationData, setCustomizationData] = useState({});
+    const previewCanvasRef = useRef(null);   // ← ADD
 
     // ── Seed customization state from cart (edit) or defaults (add) ──
     useEffect(() => {
@@ -177,8 +237,8 @@ export default function Show({ product, units, cartItem = null }) {
             initialData[part.id] = {};
 
             (part.dimension_fields || []).forEach((field) => {
-                initialData[part.id][field] =
-                    savedPart?.[field] ?? part[`standard_${field}`] ?? 0;
+                const raw = savedPart?.[field] ?? part[`standard_${field}`] ?? 0;
+                initialData[part.id][field] = Math.round(Number(raw) || 0);
             });
 
             if (part.designs && part.designs.length > 0) {
@@ -218,9 +278,10 @@ export default function Show({ product, units, cartItem = null }) {
     const stepContainerRef = useRef(null);
 
     const handleUpdateDimension = useCallback((partId, field, val) => {
+        const intVal = Math.round(Number(val) || 0);
         setCustomizationData((prev) => ({
             ...prev,
-            [partId]: { ...(prev[partId] || {}), [field]: val },
+            [partId]: { ...(prev[partId] || {}), [field]: intVal },
         }));
     }, []);
 
@@ -231,7 +292,118 @@ export default function Show({ product, units, cartItem = null }) {
         }));
     }, []);
 
-    /* ── LABOR-AWARE PRICE CALCULATION ── */
+    /* ─── STANDARD DEFAULT BUILDER ───
+       Returns a fresh customization object with every part at its
+       default design and standard dimensions. Never mutates state. */
+    const buildStandardDefaults = useCallback(() => {
+        const defaults = {};
+        (product.parts || []).forEach((part) => {
+            defaults[part.id] = {};
+            (part.dimension_fields || []).forEach((field) => {
+                defaults[part.id][field] = Math.round(Number(part[`standard_${field}`] || 0));
+            });
+            if (part.designs && part.designs.length > 0) {
+                const preferred = part.designs.find((d) => d.is_default) || part.designs[0];
+                defaults[part.id].design_id = preferred.id;
+            }
+        });
+        return defaults;
+    }, [product.parts]);
+
+    const resetToStandardDefaults = useCallback(() => {
+        setCustomizationData(buildStandardDefaults());
+    }, [buildStandardDefaults]);
+
+    /* ─── FINISH SELECTION ───
+       Switching to Standard forces defaults. Switching back to Ordinary
+       keeps whatever data is currently there (which will be defaults if
+       we just came from Standard), giving the customer a clean starting
+       point to customize. */
+    const handleSelectFinish = useCallback((option) => {
+        setFinishOption(option);
+        if (option === 'standard') {
+            resetToStandardDefaults();
+        }
+    }, [resetToStandardDefaults]);
+
+    const capturePreviewBlob = (callback) => {
+    const canvas = previewCanvasRef.current;
+    if (!canvas) { callback(null); return; }
+    try {
+        canvas.toBlob((blob) => callback(blob), 'image/png');
+    } catch (e) {
+        console.error('[preview capture] failed', e);
+        callback(null);
+    }
+};
+
+    /* ─── ADD STANDARD TO CART (non-edit, bypasses modal) ─── */
+   const handleAddStandardToCart = () => {
+    const basePayload = {
+        product_id: product.id,
+        variant_id: selectedVariantId,
+        quantity,
+        customization: { ...buildStandardDefaults(), finish_option: 'standard' },
+    };
+
+    setSubmitting(true);
+    capturePreviewBlob((blob) => {
+        const payload = blob ? { ...basePayload, preview_image: blob } : basePayload;
+        router.post(route('customer.cart.add'), payload, {
+            preserveScroll: true,
+            forceFormData: true,
+            onSuccess: () => setQuantity(1),
+            onError: (errors) => {
+                console.error(errors);
+                alert('Could not add to cart. Please try again.');
+            },
+            onFinish: () => setSubmitting(false),
+        });
+    });
+};
+
+
+    /* ─── SAVE STANDARD EDIT (edit mode, no modal) ─── */
+   const handleSaveStandardEdit = () => {
+    const basePayload = {
+        quantity,
+        variant_id: selectedVariantId,
+        customization: { ...buildStandardDefaults(), finish_option: 'standard' },
+    };
+
+    setSubmitting(true);
+    capturePreviewBlob((blob) => {
+        const payload = blob
+            ? { _method: 'put', ...basePayload, preview_image: blob }
+            : { _method: 'put', ...basePayload };
+
+        router.post(route('customer.cart.update-customization', cartItem.id), payload, {
+            preserveScroll: true,
+            forceFormData: true,
+            onFinish: () => setSubmitting(false),
+            onError: (errors) => {
+                console.error(errors);
+                alert('Could not update cart item. Please try again.');
+            },
+        });
+    });
+};
+
+
+    /* ── Ordered list of design layer URLs for the compositor ── */
+    const compositorLayers = useMemo(() => {
+        return parts
+            .map((part) => {
+                const designId = customizationData[part.id]?.design_id;
+                const design = part.designs?.find((d) => d.id === designId);
+                return design?.image_path ? `/storage/${design.image_path}` : null;
+            })
+            .filter(Boolean);
+    }, [customizationData, parts]);
+
+    /* ── LABOR-AWARE PRICE CALCULATION ──
+       Standard mode returns only base + labor + standard_finish_surcharge.
+       Ordinary mode returns the full breakdown. */
     const calculatedPrices = useMemo(() => {
         let base = selectedVariant ? Number(selectedVariant.price) : Number(product.price);
         let laborCost = Number(product.labor_cost || 0);
@@ -241,32 +413,34 @@ export default function Show({ product, units, cartItem = null }) {
         let designLaborSurcharge = 0;
 
         if (finishOption === 'standard') {
+            // Fixed standard build — no customization surcharges
             finishSurcharge = Number(product.standard_finish_surcharge || 0);
-        }
+        } else {
+            // Ordinary — full customization math
+            parts.forEach((part) => {
+                const partData = customizationData[part.id] || {};
 
-        parts.forEach((part) => {
-            const partData = customizationData[part.id] || {};
-
-            if (part.is_customizable && part.dimension_pricing) {
-                (part.dimension_fields || []).forEach((field) => {
-                    const standardVal = Number(part[`standard_${field}`] || 0);
-                    const currentVal = Number(partData[field] || standardVal);
-                    const pricePerInch = Number(part.dimension_pricing[field] || 0);
-                    if (currentVal > standardVal) {
-                        dimensionSurcharge += (currentVal - standardVal) * pricePerInch;
-                    }
-                });
-            }
-
-            if (part.designs && part.designs.length > 0) {
-                const selectedDesignId = partData.design_id;
-                const design = part.designs.find((d) => d.id === selectedDesignId);
-                if (design && !design.is_default) {
-                    designSurcharge += Number(design.additional_cost || 0);
-                    designLaborSurcharge += Number(design.additional_labor_cost || 0);
+                if (part.is_customizable && part.dimension_pricing) {
+                    (part.dimension_fields || []).forEach((field) => {
+                        const standardVal = Math.round(Number(part[`standard_${field}`] || 0));
+                        const currentVal = Math.round(Number(partData[field] ?? standardVal));
+                        const pricePerInch = Number(part.dimension_pricing[field] || 0);
+                        if (currentVal > standardVal) {
+                            dimensionSurcharge += (currentVal - standardVal) * pricePerInch;
+                        }
+                    });
                 }
-            }
-        });
+
+                if (part.designs && part.designs.length > 0) {
+                    const selectedDesignId = partData.design_id;
+                    const design = part.designs.find((d) => d.id === selectedDesignId);
+                    if (design && !design.is_default) {
+                        designSurcharge += Number(design.additional_cost || 0);
+                        designLaborSurcharge += Number(design.additional_labor_cost || 0);
+                    }
+                }
+            });
+        }
 
         const totalPerUnit =
             base +
@@ -320,18 +494,24 @@ export default function Show({ product, units, cartItem = null }) {
         }
     };
 
-    const handleSubmit = () => {
-        const payload = {
-            quantity,
-            variant_id: selectedVariantId,
-            customization: { ...customizationData, finish_option: finishOption },
-        };
+    /* ── Modal submit (Ordinary path only, since Standard never opens the modal) ── */
+  const handleSubmit = () => {
+    const basePayload = {
+        quantity,
+        variant_id: selectedVariantId,
+        customization: { ...customizationData, finish_option: 'ordinary' },
+    };
 
-        setSubmitting(true);
-
+    setSubmitting(true);
+    capturePreviewBlob((blob) => {
         if (isEditMode) {
-            router.put(route('customer.cart.update-customization', cartItem.id), payload, {
+            const payload = blob
+                ? { _method: 'put', ...basePayload, preview_image: blob }
+                : { _method: 'put', ...basePayload };
+
+            router.post(route('customer.cart.update-customization', cartItem.id), payload, {
                 preserveScroll: true,
+                forceFormData: true,
                 onFinish: () => setSubmitting(false),
                 onError: (errors) => {
                     console.error(errors);
@@ -339,9 +519,13 @@ export default function Show({ product, units, cartItem = null }) {
                 },
             });
         } else {
-            setData({ ...data, ...payload });
-            post(route('customer.cart.add'), {
+            const payload = blob
+                ? { product_id: product.id, ...basePayload, preview_image: blob }
+                : { product_id: product.id, ...basePayload };
+
+            router.post(route('customer.cart.add'), payload, {
                 preserveScroll: true,
+                forceFormData: true,
                 onSuccess: () => { closeModal(); setQuantity(1); },
                 onError: (errors) => {
                     console.error(errors);
@@ -350,7 +534,9 @@ export default function Show({ product, units, cartItem = null }) {
                 onFinish: () => setSubmitting(false),
             });
         }
-    };
+    });
+};  
+
 
     /* ══════════════════════════════════════════════════════════════
      *  RENDER WIZARD CONTENT
@@ -397,7 +583,7 @@ export default function Show({ product, units, cartItem = null }) {
                             /* ─── VISUAL REVIEW STEP ─── */
                             <div className="space-y-6">
 
-                                {/* 1. Wood Type & Finish Summary — with labor */}
+                                {/* 1. Wood & Finish Summary */}
                                 <div className="bg-white rounded-2xl border border-gray-100 p-5 shadow-sm">
                                     <h4 className="text-sm font-bold text-gray-900 mb-4 uppercase tracking-wider">Wood & Finish</h4>
                                     <div className="flex flex-col sm:flex-row gap-5 items-start sm:items-center">
@@ -416,7 +602,7 @@ export default function Show({ product, units, cartItem = null }) {
                                             <p className="text-xs text-gray-500 font-semibold mb-1">Selected Wood</p>
                                             <div className="flex items-baseline justify-between">
                                                 <p className="text-lg font-bold text-gray-900">{selectedVariant?.name}</p>
-                                                <p className="text-base font-bold text-gray-900">₱{calculatedPrices.base.toFixed(2)}</p>
+                                                <p className="text-base font-bold text-gray-900">{formatPrice(calculatedPrices.base)}</p>
                                             </div>
 
                                             {calculatedPrices.laborCost > 0 && (
@@ -424,7 +610,7 @@ export default function Show({ product, units, cartItem = null }) {
                                                     <p className="text-xs text-gray-500 font-medium flex items-center gap-1">
                                                         <WrenchIcon className="h-3 w-3" /> Base Labor
                                                     </p>
-                                                    <p className="text-sm font-semibold text-stone-700">₱{calculatedPrices.laborCost.toFixed(2)}</p>
+                                                    <p className="text-sm font-semibold text-stone-700">{formatPrice(calculatedPrices.laborCost)}</p>
                                                 </div>
                                             )}
 
@@ -437,7 +623,9 @@ export default function Show({ product, units, cartItem = null }) {
                                                     </p>
                                                 </div>
                                                 <p className={`text-sm font-bold ${calculatedPrices.finishSurcharge > 0 ? 'text-emerald-600' : 'text-gray-400'}`}>
-                                                    {calculatedPrices.finishSurcharge > 0 ? `+₱${calculatedPrices.finishSurcharge.toFixed(2)}` : 'Included'}
+                                                    {calculatedPrices.finishSurcharge > 0
+                                                        ? `+${formatPrice(calculatedPrices.finishSurcharge)}`
+                                                        : 'Included'}
                                                 </p>
                                             </div>
                                         </div>
@@ -455,8 +643,8 @@ export default function Show({ product, units, cartItem = null }) {
                                             let partDimCost = 0;
                                             if (part.is_customizable && part.dimension_pricing) {
                                                 (part.dimension_fields || []).forEach(f => {
-                                                    const std = Number(part[`standard_${f}`] || 0);
-                                                    const cur = Number(partData[f] || std);
+                                                    const std = Math.round(Number(part[`standard_${f}`] || 0));
+                                                    const cur = Math.round(Number(partData[f] ?? std));
                                                     const rate = Number(part.dimension_pricing[f] || 0);
                                                     if (cur > std) partDimCost += (cur - std) * rate;
                                                 });
@@ -493,12 +681,12 @@ export default function Show({ product, units, cartItem = null }) {
                                                                     <p className="text-sm font-semibold text-gray-900 truncate">{design.name}</p>
                                                                     {designCost > 0 && (
                                                                         <p className="text-xs font-bold mt-1 text-emerald-600">
-                                                                            +₱{designCost.toFixed(2)}
+                                                                            +{formatPrice(designCost)}
                                                                         </p>
                                                                     )}
                                                                     {designLabor > 0 && (
                                                                         <p className="text-xs font-bold text-amber-700 flex items-center gap-1">
-                                                                            <WrenchIcon className="h-3 w-3" /> +₱{designLabor.toFixed(2)} labor
+                                                                            <WrenchIcon className="h-3 w-3" /> +{formatPrice(designLabor)} labor
                                                                         </p>
                                                                     )}
                                                                     {designCost === 0 && designLabor === 0 && (
@@ -513,8 +701,9 @@ export default function Show({ product, units, cartItem = null }) {
                                                                 <p className="text-[10px] uppercase font-bold text-stone-500 mb-2">Dimensions ({unitShort})</p>
                                                                 <div className="grid grid-cols-2 gap-2">
                                                                     {(part.dimension_fields || []).map(f => {
-                                                                        const val = partData[f] || part[`standard_${f}`];
-                                                                        const isChanged = Number(val) !== Number(part[`standard_${f}`]);
+                                                                        const stdVal = Math.round(Number(part[`standard_${f}`] ?? 0));
+                                                                        const val = Math.round(Number(partData[f] ?? stdVal));
+                                                                        const isChanged = val !== stdVal;
                                                                         return (
                                                                             <div key={f} className="flex justify-between items-baseline">
                                                                                 <span className="text-xs text-gray-500 capitalize">{f}:</span>
@@ -527,7 +716,7 @@ export default function Show({ product, units, cartItem = null }) {
                                                                 </div>
                                                                 {partDimCost > 0 && (
                                                                     <p className="text-xs font-bold text-emerald-600 mt-2 pt-2 border-t border-stone-200">
-                                                                        +₱{partDimCost.toFixed(2)} size adj.
+                                                                        +{formatPrice(partDimCost)} size adj.
                                                                     </p>
                                                                 )}
                                                             </div>
@@ -539,35 +728,34 @@ export default function Show({ product, units, cartItem = null }) {
                                     </div>
                                 </div>
 
-                                {/* 3. Final Total Calculation — includes labor */}
+                                {/* 3. Final Total */}
                                 <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-5 shadow-sm">
                                     <h4 className="text-sm font-bold text-emerald-900 mb-3 uppercase tracking-wider">Price Summary</h4>
                                     <ul className="space-y-2 text-sm text-emerald-800">
                                         <li className="flex justify-between">
                                             <span>Base ({selectedVariant?.name})</span>
-                                            <span>₱{calculatedPrices.base.toFixed(2)}</span>
+                                            <span>{formatPrice(calculatedPrices.base)}</span>
                                         </li>
 
-                                        {/* LABOR — always shown when > 0 */}
                                         {calculatedPrices.laborCost > 0 && (
                                             <li className="flex justify-between">
                                                 <span className="flex items-center gap-1">
                                                     <WrenchIcon className="h-3.5 w-3.5" /> Labor Cost
                                                 </span>
-                                                <span>₱{calculatedPrices.laborCost.toFixed(2)}</span>
+                                                <span>{formatPrice(calculatedPrices.laborCost)}</span>
                                             </li>
                                         )}
 
                                         {calculatedPrices.finishSurcharge > 0 && (
                                             <li className="flex justify-between">
                                                 <span>Standard Finish</span>
-                                                <span>+₱{calculatedPrices.finishSurcharge.toFixed(2)}</span>
+                                                <span>+{formatPrice(calculatedPrices.finishSurcharge)}</span>
                                             </li>
                                         )}
                                         {calculatedPrices.designSurcharge > 0 && (
                                             <li className="flex justify-between">
                                                 <span>Premium Designs</span>
-                                                <span>+₱{calculatedPrices.designSurcharge.toFixed(2)}</span>
+                                                <span>+{formatPrice(calculatedPrices.designSurcharge)}</span>
                                             </li>
                                         )}
                                         {calculatedPrices.designLaborSurcharge > 0 && (
@@ -575,19 +763,19 @@ export default function Show({ product, units, cartItem = null }) {
                                                 <span className="flex items-center gap-1">
                                                     <WrenchIcon className="h-3.5 w-3.5" /> Design Labor
                                                 </span>
-                                                <span>+₱{calculatedPrices.designLaborSurcharge.toFixed(2)}</span>
+                                                <span>+{formatPrice(calculatedPrices.designLaborSurcharge)}</span>
                                             </li>
                                         )}
                                         {calculatedPrices.dimensionSurcharge > 0 && (
                                             <li className="flex justify-between">
                                                 <span>Dimension Adjustments</span>
-                                                <span>+₱{calculatedPrices.dimensionSurcharge.toFixed(2)}</span>
+                                                <span>+{formatPrice(calculatedPrices.dimensionSurcharge)}</span>
                                             </li>
                                         )}
                                     </ul>
                                     <div className="mt-3 pt-3 border-t border-emerald-200 flex justify-between items-center">
                                         <span className="text-base font-bold text-emerald-900">Total per unit</span>
-                                        <span className="text-xl font-bold text-emerald-900">₱{calculatedPrices.totalPerUnit.toFixed(2)}</span>
+                                        <span className="text-xl font-bold text-emerald-900">{formatPrice(calculatedPrices.totalPerUnit)}</span>
                                     </div>
                                     <div className="mt-1 flex justify-between items-center">
                                         <span className="text-sm font-medium text-emerald-700">Quantity</span>
@@ -595,14 +783,8 @@ export default function Show({ product, units, cartItem = null }) {
                                     </div>
                                     <div className="mt-2 pt-2 flex justify-between items-center">
                                         <span className="text-lg font-bold text-emerald-900">Grand Total</span>
-                                        <span className="text-2xl font-black text-emerald-900">₱{calculatedPrices.grandTotal.toFixed(2)}</span>
+                                        <span className="text-2xl font-black text-emerald-900">{formatPrice(calculatedPrices.grandTotal)}</span>
                                     </div>
-                                    {calculatedPrices.laborCost > 0 && (
-                                        <p className="mt-2 text-[11px] text-emerald-700 italic">
-                                            Includes ₱{(calculatedPrices.laborCost * quantity).toFixed(2)} base labor
-                                            {calculatedPrices.designLaborSurcharge > 0 && ` + ₱${(calculatedPrices.designLaborSurcharge * quantity).toFixed(2)} design labor`}
-                                        </p>
-                                    )}
                                 </div>
                             </div>
                         ) : (
@@ -661,10 +843,14 @@ export default function Show({ product, units, cartItem = null }) {
                                         </div>
 
                                         {(currentPart.dimension_fields || []).map((field) => {
-                                            const standard = Number(currentPart[`standard_${field}`] || 0);
+                                            const standard = Math.round(Number(currentPart[`standard_${field}`] || 0));
                                             const bounds = currentPart.dimension_bounds?.[field] || {};
-                                            const min = bounds.min !== null ? Math.floor(Number(bounds.min)) : Math.max(0, standard - 10);
-                                            const max = bounds.max !== null ? Math.ceil(Number(bounds.max)) : standard + 20;
+
+                                            const hasMin = bounds.min !== null && bounds.min !== undefined && bounds.min !== '';
+                                            const hasMax = bounds.max !== null && bounds.max !== undefined && bounds.max !== '';
+
+                                            const min = hasMin ? Math.floor(Number(bounds.min)) : Math.max(0, standard - 10);
+                                            const max = hasMax ? Math.ceil(Number(bounds.max)) : standard + 20;
                                             const pricePerInch = Number(currentPart.dimension_pricing?.[field] || 0);
 
                                             return (
@@ -674,7 +860,7 @@ export default function Show({ product, units, cartItem = null }) {
                                                     standard={standard}
                                                     min={min}
                                                     max={max}
-                                                    value={customizationData[currentPart.id]?.[field] ?? standard}
+                                                    value={Math.round(Number(customizationData[currentPart.id]?.[field] ?? standard))}
                                                     pricePerInch={pricePerInch}
                                                     unitShort={unitShort}
                                                     onChange={(val) => handleUpdateDimension(currentPart.id, field, val)}
@@ -700,9 +886,9 @@ export default function Show({ product, units, cartItem = null }) {
                     <div className="flex items-center gap-4">
                         <div className="text-right hidden sm:block">
                             <p className="text-[10px] uppercase text-gray-500 font-semibold tracking-wider">Current Total</p>
-                            <p className="text-lg font-bold text-[#6F4E37]">₱{calculatedPrices.totalPerUnit.toFixed(2)}</p>
+                            <p className="text-lg font-bold text-[#6F4E37]">{formatPrice(calculatedPrices.totalPerUnit)}</p>
                             {calculatedPrices.laborCost > 0 && (
-                                <p className="text-[10px] text-gray-500">incl. ₱{(calculatedPrices.laborCost).toFixed(2)} labor</p>
+                                <p className="text-[10px] text-gray-500">incl. {formatPrice(calculatedPrices.laborCost)} labor</p>
                             )}
                         </div>
 
@@ -759,11 +945,33 @@ export default function Show({ product, units, cartItem = null }) {
                     </div>
 
                     <div className="bg-white rounded-2xl shadow-sm border border-stone-200/60 overflow-hidden flex-1 flex flex-col lg:flex-row max-h-full">
+                        {/* ─── LEFT: LIVE COMPOSITE PREVIEW ─── */}
                         <div className="lg:w-[55%] bg-[#F3EFE9] relative flex items-center justify-center p-6 sm:p-10 lg:p-12 h-[300px] lg:h-full shrink-0">
+                            <DebugPanel
+                                product={product}
+                                selectedVariant={selectedVariant}
+                                compositorLayers={compositorLayers}
+                                customizationData={customizationData}
+                            />
+
                             <div className="relative w-full h-full flex items-center justify-center">
-                                <MainProductImage
-                                    src={selectedVariant?.images?.[0]?.path ? `/storage/${selectedVariant.images[0].path}` : null}
-                                    fallbackSrc={product.images?.[0]?.path ? `/storage/${product.images[0].path}` : null}
+                                <FurniturePreview
+                                     canvasRef={previewCanvasRef}
+                                    baseImageUrl={
+                                        selectedVariant?.base_image_path
+                                            ? `/storage/${selectedVariant.base_image_path}`
+                                            : null
+                                    }
+                                    layers={compositorLayers}
+                                    fallbackUrl={
+                                        selectedVariant?.images?.[0]?.path
+                                            ? `/storage/${selectedVariant.images[0].path}`
+                                            : product.images?.[0]?.path
+                                                ? `/storage/${product.images[0].path}`
+                                                : null
+                                    }
+                                    canvasWidth={Number(product.canvas_width) || 1200}
+                                    canvasHeight={Number(product.canvas_height) || 900}
                                     alt={product.name}
                                 />
                             </div>
@@ -808,7 +1016,7 @@ export default function Show({ product, units, cartItem = null }) {
                                                             {variant.name}
                                                         </span>
                                                         <span className={`text-lg font-black tracking-tight ${isSelected ? 'text-[#6F4E37]' : 'text-stone-900'}`}>
-                                                            ₱{Number(variant.price).toLocaleString()}
+                                                            {formatPrice(variant.price)}
                                                         </span>
                                                     </button>
                                                 );
@@ -817,38 +1025,76 @@ export default function Show({ product, units, cartItem = null }) {
                                     </div>
                                 )}
 
+                                {/* ─── 2. FINISH & CUSTOMIZATION ─── */}
                                 <div>
-                                    <h3 className="text-xs font-bold text-stone-900 uppercase tracking-wider mb-3">2. Finish</h3>
+                                    <h3 className="text-xs font-bold text-stone-900 uppercase tracking-wider mb-3">2. Finish & Customization</h3>
                                     <div className="grid grid-cols-2 gap-2">
                                         <button
-                                            onClick={() => setFinishOption('ordinary')}
-                                            className={`p-3 rounded-xl border-2 text-left transition-all duration-200 ${finishOption === 'ordinary' ? 'border-[#6F4E37] bg-[#6F4E37]/5 shadow-sm' : 'border-stone-200 hover:border-stone-300 hover:bg-stone-50'}`}
+                                            onClick={() => handleSelectFinish('ordinary')}
+                                            className={`p-3 rounded-xl border-2 text-left transition-all duration-200 ${
+                                                finishOption === 'ordinary'
+                                                    ? 'border-[#6F4E37] bg-[#6F4E37]/5 shadow-sm'
+                                                    : 'border-stone-200 hover:border-stone-300 hover:bg-stone-50'
+                                            }`}
                                         >
                                             <div className="flex items-center justify-between">
-                                                <span className={`text-sm font-bold ${finishOption === 'ordinary' ? 'text-[#6F4E37]' : 'text-stone-800'}`}>Ordinary</span>
-                                                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">Included</span>
+                                                <span className={`text-sm font-bold ${finishOption === 'ordinary' ? 'text-[#6F4E37]' : 'text-stone-800'}`}>
+                                                    Ordinary
+                                                </span>
+                                                <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">
+                                                    Customizable
+                                                </span>
                                             </div>
-                                            <span className="block text-[11px] text-stone-500 mt-1 leading-tight line-clamp-1">No varnish applied</span>
+                                            <span className="block text-[11px] text-stone-500 mt-1 leading-tight line-clamp-2">
+                                                Pick designs, adjust sizes. No varnish.
+                                            </span>
                                         </button>
 
                                         <button
-                                            onClick={() => setFinishOption('standard')}
-                                            className={`p-3 rounded-xl border-2 text-left transition-all duration-200 ${finishOption === 'standard' ? 'border-[#6F4E37] bg-[#6F4E37]/5 shadow-sm' : 'border-stone-200 hover:border-stone-300 hover:bg-stone-50'}`}
+                                            onClick={() => handleSelectFinish('standard')}
+                                            className={`p-3 rounded-xl border-2 text-left transition-all duration-200 ${
+                                                finishOption === 'standard'
+                                                    ? 'border-[#6F4E37] bg-[#6F4E37]/5 shadow-sm'
+                                                    : 'border-stone-200 hover:border-stone-300 hover:bg-stone-50'
+                                            }`}
                                         >
                                             <div className="flex items-center justify-between">
-                                                <span className={`text-sm font-bold ${finishOption === 'standard' ? 'text-[#6F4E37]' : 'text-stone-800'}`}>Standard</span>
+                                                <span className={`text-sm font-bold ${finishOption === 'standard' ? 'text-[#6F4E37]' : 'text-stone-800'}`}>
+                                                    Standard
+                                                </span>
                                                 {Number(product.standard_finish_surcharge) > 0 ? (
-                                                    <span className="text-[10px] font-bold text-[#6F4E37] bg-[#6F4E37]/10 px-1.5 py-0.5 rounded">+₱{Number(product.standard_finish_surcharge).toLocaleString()}</span>
+                                                    <span className="text-[10px] font-bold text-[#6F4E37] bg-[#6F4E37]/10 px-1.5 py-0.5 rounded">
+                                                        +{formatPrice(product.standard_finish_surcharge)}
+                                                    </span>
                                                 ) : (
-                                                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">Included</span>
+                                                    <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">
+                                                        Included
+                                                    </span>
                                                 )}
                                             </div>
-                                            <span className="block text-[11px] text-stone-500 mt-1 leading-tight line-clamp-1">{product.finish_material?.name || 'Varnish applied'}</span>
+                                            <span className="block text-[11px] text-stone-500 mt-1 leading-tight line-clamp-2">
+                                                Fixed design & size. {product.finish_material?.name || 'Varnish'} applied.
+                                            </span>
                                         </button>
                                     </div>
+
+                                    {finishOption === 'standard' && (
+                                        <div className="mt-3 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-900 leading-snug flex items-start gap-2">
+                                            <LockClosedIcon className="h-3.5 w-3.5 mt-0.5 shrink-0" />
+                                            <span>
+                                                <strong>Standard build:</strong> design and dimensions are fixed. To customize, switch to{' '}
+                                                <button
+                                                    onClick={() => handleSelectFinish('ordinary')}
+                                                    className="underline font-bold hover:text-amber-950"
+                                                >
+                                                    Ordinary
+                                                </button>.
+                                            </span>
+                                        </div>
+                                    )}
                                 </div>
 
-                                                               <div>
+                                <div>
                                     <h3 className="text-xs font-bold text-stone-900 uppercase tracking-wider mb-2">3. Quantity</h3>
                                     <div className="flex items-center gap-4">
                                         <div className="flex items-center border border-stone-200 rounded-lg overflow-hidden bg-white shadow-sm">
@@ -878,25 +1124,39 @@ export default function Show({ product, units, cartItem = null }) {
                                     <div>
                                         <p className="text-[10px] font-bold text-stone-500 uppercase tracking-wider mb-0.5">Total Price</p>
                                         <p className="text-2xl sm:text-3xl font-extrabold text-[#6F4E37] tracking-tight">
-                                            ₱{calculatedPrices.grandTotal.toFixed(2)}
+                                            {formatPrice(calculatedPrices.grandTotal)}
                                         </p>
                                         {calculatedPrices.laborCost > 0 && (
                                             <p className="text-[10px] text-stone-500 mt-0.5 flex items-center gap-1">
                                                 <WrenchIcon className="h-3 w-3" />
-                                                Includes ₱{(calculatedPrices.laborCost * quantity).toFixed(2)} labor
+                                                Includes {formatPrice(calculatedPrices.laborCost * quantity)} labor
                                             </p>
                                         )}
                                     </div>
                                     <span className="text-xs font-medium text-stone-400 mb-1">({quantity} unit{quantity > 1 ? 's' : ''})</span>
                                 </div>
 
-                                <button
-                                    onClick={openModal}
-                                    className="w-full relative overflow-hidden inline-flex justify-center items-center px-6 py-3.5 bg-[#6F4E37] text-white text-sm font-bold rounded-xl shadow-lg hover:bg-[#5A3E2B] hover:shadow-xl transition-all group"
-                                >
-                                    <SparklesIcon className="h-4 w-4 mr-2 group-hover:animate-pulse" />
-                                    {isEditMode ? 'Review & Update Customization' : 'Customize & Add to Cart'}
-                                </button>
+                                {/* ─── CONDITIONAL CTA ─── */}
+                                {finishOption === 'ordinary' ? (
+                                    <button
+                                        onClick={openModal}
+                                        className="w-full relative overflow-hidden inline-flex justify-center items-center px-6 py-3.5 bg-[#6F4E37] text-white text-sm font-bold rounded-xl shadow-lg hover:bg-[#5A3E2B] hover:shadow-xl transition-all group"
+                                    >
+                                        <SparklesIcon className="h-4 w-4 mr-2 group-hover:animate-pulse" />
+                                        {isEditMode ? 'Review & Update Customization' : 'Customize & Add to Cart'}
+                                    </button>
+                                ) : (
+                                    <button
+                                        onClick={isEditMode ? handleSaveStandardEdit : handleAddStandardToCart}
+                                        disabled={submitting || processing}
+                                        className="w-full inline-flex justify-center items-center px-6 py-3.5 bg-[#6F4E37] text-white text-sm font-bold rounded-xl shadow-lg hover:bg-[#5A3E2B] hover:shadow-xl transition-all disabled:opacity-60"
+                                    >
+                                        <LockClosedIcon className="h-4 w-4 mr-2" />
+                                        {submitting || processing
+                                            ? 'Saving...'
+                                            : (isEditMode ? 'Save Changes' : 'Add Standard to Cart')}
+                                    </button>
+                                )}
 
                                 {isEditMode && (
                                     <a
@@ -914,11 +1174,33 @@ export default function Show({ product, units, cartItem = null }) {
 
             {isModalOpen && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/60 backdrop-blur-sm animate-fade-in">
-                    <div className="relative flex h-[85vh] max-h-[800px] w-full max-w-4xl flex-col overflow-hidden rounded-3xl border border-gray-100 bg-white shadow-2xl animate-fade-in-up">
+                    <div className="relative flex h-[85vh] max-h-[800px] w-full max-w-6xl flex-col lg:flex-row overflow-hidden rounded-3xl border border-gray-100 bg-white shadow-2xl animate-fade-in-up">
                         <button onClick={closeModal} className="absolute right-5 top-5 z-20 flex h-9 w-9 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-500 shadow-sm hover:bg-gray-100">
                             <XMarkIcon className="h-5 w-5" />
                         </button>
-                        <div className="flex min-h-0 flex-1 flex-col">
+
+                        <div className="lg:w-[45%] bg-[#F3EFE9] flex items-center justify-center p-6 border-b lg:border-b-0 lg:border-r border-stone-200 h-[40vh] lg:h-full shrink-0">
+                            <FurniturePreview
+                                baseImageUrl={
+                                    selectedVariant?.base_image_path
+                                        ? `/storage/${selectedVariant.base_image_path}`
+                                        : null
+                                }
+                                layers={compositorLayers}
+                                fallbackUrl={
+                                    selectedVariant?.images?.[0]?.path
+                                        ? `/storage/${selectedVariant.images[0].path}`
+                                        : product.images?.[0]?.path
+                                            ? `/storage/${product.images[0].path}`
+                                            : null
+                                }
+                                canvasWidth={Number(product.canvas_width) || 1200}
+                                canvasHeight={Number(product.canvas_height) || 900}
+                                alt={product.name}
+                            />
+                        </div>
+
+                        <div className="lg:w-[55%] flex min-h-0 flex-1 flex-col">
                             {renderWizardContent()}
                         </div>
                     </div>

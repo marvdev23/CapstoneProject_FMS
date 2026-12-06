@@ -3,20 +3,20 @@
 /**
  * Format a numeric value as a currency string with comma thousands separators.
  *
- * Examples:
+ * Examples (default options):
  *   1000     → ₱1,000
- *   10000    → ₱10,000
- *   100000   → ₱100,000
- *   1000.5   → ₱1,000.50
+ *   15000    → ₱15,000
  *   1234.99  → ₱1,234.99
+ *   1234.5   → ₱1,234.50
  *   0        → ₱0
  *   null     → ₱0
+ *   undefined→ ₱0
  *
  * @param {number|string|null|undefined} value
  * @param {object} options
- * @param {string} options.symbol     - Currency symbol (default: '₱')
- * @param {number} options.decimals   - Max decimal places (default: 2)
- * @param {boolean} options.alwaysDecimals - Force 2 decimals even for whole numbers (default: false)
+ * @param {string} options.symbol          - Currency symbol (default: '₱')
+ * @param {number} options.decimals        - Max decimal places (default: 2)
+ * @param {boolean} options.alwaysDecimals - Always show `decimals` places (default: false)
  */
 export function formatPrice(value, options = {}) {
     const {
@@ -25,13 +25,14 @@ export function formatPrice(value, options = {}) {
         alwaysDecimals = false,
     } = options;
 
-    const num = Number(value);
-    if (!Number.isFinite(num)) return `${symbol}0`;
+    const parsed = Number(value);
+    const num = Number.isFinite(parsed) ? parsed : 0;
 
     const hasFraction = Math.abs(num % 1) > 0;
+    const minFrac = alwaysDecimals || hasFraction ? decimals : 0;
 
     return `${symbol}${num.toLocaleString('en-PH', {
-        minimumFractionDigits: alwaysDecimals || hasFraction ? decimals : 0,
+        minimumFractionDigits: minFrac,
         maximumFractionDigits: decimals,
     })}`;
 }

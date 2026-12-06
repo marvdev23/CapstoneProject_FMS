@@ -1,6 +1,7 @@
 import CustomerLayout from '@/Layouts/CustomerLayout';
 import { Head, Link } from '@inertiajs/react';
 import { useState } from 'react';
+import { formatPrice } from '@/Utils/formatPrice';
 import {
     ShoppingBagIcon,
     CurrencyDollarIcon,
@@ -20,8 +21,6 @@ import {
 } from '@heroicons/react/24/outline';
 import { CheckCircleIcon as SolidCheckCircle } from '@heroicons/react/24/solid';
 import DeliveryRouteMap from '@/Components/DeliveryRouteMap';
-
-const formatPrice = (value) => `₱${Number(value || 0).toFixed(2)}`;
 
 /* ──────────────────────────────────────────────────────────────
  * Display-only haversine — used only when the delivery record
@@ -734,8 +733,6 @@ export default function Show({ order, storeLocation, delivery, productionStages 
                                         </div>
                                     )}
                                 </div>
-
-
                             </div>
                         )}
 

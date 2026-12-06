@@ -1,5 +1,8 @@
 import CustomerLayout from '@/Layouts/CustomerLayout';
 import { Head, Link, router, usePage } from '@inertiajs/react';
+import CustomizationStatusBadge from '@/Components/CustomizationStatusBadge';
+import CartApprovalSummary from '@/Components/CartApprovalSummary';
+import useCartApproval from '@/Hooks/useCartApproval';
 import {
     ShoppingCartIcon,
     TrashIcon,
@@ -19,8 +22,7 @@ import {
 import { useState, useEffect, memo } from 'react';
 import CustomizationBreakdownModal from '@/Components/CustomizationBreakdownModal';
 import { useUI } from '@/Context/UIContext';
-
-const formatPrice = (value) => `₱${Number(value || 0).toFixed(2)}`;
+import { formatPrice } from '@/Utils/formatPrice';
 
 /* ══════════════════════════════════════════════════════════════
  *  PART CARD
@@ -99,7 +101,7 @@ const PartCard = memo(({ part, partData }) => {
                                     </p>
                                     {designCost > 0 ? (
                                         <span className="text-[10px] font-bold text-emerald-600 shrink-0">
-                                            +₱{designCost.toFixed(2)}
+                                            +{formatPrice(designCost)}
                                         </span>
                                     ) : (
                                         <span className="text-[10px] text-stone-400 shrink-0">Included</span>
@@ -111,7 +113,7 @@ const PartCard = memo(({ part, partData }) => {
                                             <WrenchIcon className="h-3 w-3" /> Labor
                                         </span>
                                         <span className="text-[10px] font-bold text-amber-700 shrink-0">
-                                            +₱{designLabor.toFixed(2)}
+                                            +{formatPrice(designLabor)}
                                         </span>
                                     </div>
                                 )}
@@ -149,7 +151,7 @@ const PartCard = memo(({ part, partData }) => {
                                 </div>
                                 {partDimCost > 0 && (
                                     <p className="text-[10px] font-bold text-emerald-600 mt-1.5">
-                                        +₱{partDimCost.toFixed(2)} size adjustment
+                                        +{formatPrice(partDimCost)} size adjustment
                                     </p>
                                 )}
                             </div>
@@ -163,9 +165,6 @@ const PartCard = memo(({ part, partData }) => {
 
 /* ══════════════════════════════════════════════════════════════
  *  EXPANDED CUSTOMIZATION DETAILS PANEL
- *  — Now surfaces dimension_surcharge (the *actual* dimension
- *    charge) as a first-class line item so the breakdown sums
- *    to the total surcharge.
  * ══════════════════════════════════════════════════════════════ */
 const ExpandedCustomizationDetails = memo(({ item, imageUrl }) => {
     const data = item.customization_data || {};
@@ -181,7 +180,6 @@ const ExpandedCustomizationDetails = memo(({ item, imageUrl }) => {
     const unitPrice = woodPrice + laborCost;
     const itemLineTotal = unitPrice * item.quantity + surcharge;
 
-    // Surcharge components
     const dimensionSurcharge = Number(item.dimension_surcharge ?? 0);
     const materialCostDiff = Number(item.material_cost_diff ?? 0);
     const finishSurcharge = Number(item.finish_surcharge ?? 0);
@@ -234,7 +232,7 @@ const ExpandedCustomizationDetails = memo(({ item, imageUrl }) => {
                                 </span>
                                 {finishSurcharge > 0 && (
                                     <span className="text-[10px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">
-                                        +₱{finishSurcharge.toFixed(2)}
+                                        +{formatPrice(finishSurcharge)}
                                     </span>
                                 )}
                                 {finishLabel === 'Ordinary' && (
@@ -339,7 +337,6 @@ const ExpandedCustomizationDetails = memo(({ item, imageUrl }) => {
                                 </h4>
                             </div>
                             <div className="space-y-1.5 text-xs bg-white rounded-lg border border-stone-200 p-3">
-                                {/* ── DIMENSION ADJUSTMENT (the fix) ── */}
                                 {dimensionSurcharge > 0 && (
                                     <>
                                         <div className="flex justify-between">
@@ -351,7 +348,6 @@ const ExpandedCustomizationDetails = memo(({ item, imageUrl }) => {
                                                 +{formatPrice(dimensionSurcharge)}
                                             </span>
                                         </div>
-                                        {/* Sub-note: raw material delta before markup */}
                                         {materialCostDiff > 0 && materialCostDiff < dimensionSurcharge && (
                                             <div className="flex justify-between text-[10px] text-stone-400 pl-4">
                                                 <span>↳ raw material (before markup)</span>
@@ -390,7 +386,7 @@ const ExpandedCustomizationDetails = memo(({ item, imageUrl }) => {
                                 {surcharge === 0 && (
                                     <div className="flex justify-between text-stone-400">
                                         <span>No customization surcharge</span>
-                                        <span>₱0.00</span>
+                                        <span>{formatPrice(0)}</span>
                                     </div>
                                 )}
                                 <div className="flex justify-between pt-2 mt-2 border-t border-stone-200">
@@ -460,6 +456,13 @@ export default function CartIndex() {
     const [updating, setUpdating] = useState(false);
     const [breakdownItem, setBreakdownItem] = useState(null);
     const [expandedId, setExpandedId] = useState(null);
+
+    // ── NEW (Phase 2): approval state ──
+    const approval = useCartApproval(cartItems, selectedIds);
+    const hasCustomizedItems = cartItems.some(
+        (i) => i.customization_status && i.customization_status !== 'not_required'
+    );
+    const canCheckout = selectedIds.length > 0 && !approval.hasBlockers;
 
     useEffect(() => {
         setSelectedIds(cartItems.map((item) => item.id));
@@ -564,10 +567,19 @@ export default function CartIndex() {
         selected: selectedIds.join(','),
     });
 
+    // ── NEW (Phase 2): block checkout when blockers exist ──
     const handleCheckoutClick = (e) => {
         if (selectedIds.length === 0) {
             e.preventDefault();
             toast.warning('Please select at least one item to checkout.');
+            return;
+        }
+        if (approval.hasBlockers) {
+            e.preventDefault();
+            toast.warning(
+                approval.blockerMessage ||
+                'Some selected items are not yet approved. Please wait for admin review or deselect them.'
+            );
         }
     };
 
@@ -594,6 +606,13 @@ export default function CartIndex() {
                         </div>
                     ) : (
                         <>
+                            {/* ── NEW (Phase 2): approval summary banner ── */}
+                            {hasCustomizedItems && (
+                                <div className="mt-4">
+                                    <CartApprovalSummary items={cartItems} />
+                                </div>
+                            )}
+
                             <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-4">
                                 <div className="bg-white rounded-xl shadow-sm border border-gray-100 p-5">
                                     <div className="flex items-start justify-between gap-4">
@@ -678,18 +697,27 @@ export default function CartIndex() {
                                                 </p>
                                             )}
                                         </div>
-                                        <Link
-                                            href={checkoutUrl}
-                                            onClick={handleCheckoutClick}
-                                            className={`inline-flex items-center px-4 py-2 text-sm font-medium rounded-md transition ${
-                                                selectedIds.length === 0
-                                                    ? 'bg-gray-300 text-gray-500 cursor-not-allowed'
-                                                    : 'bg-[#6F4E37] text-white hover:bg-[#5A3E2B]'
-                                            }`}
-                                        >
-                                            Proceed to Checkout
-                                            <ArrowRightIcon className="ml-2 h-4 w-4" />
-                                        </Link>
+
+                                        {/* ── NEW (Phase 2): checkout button with blockers ── */}
+                                        <div className="flex flex-col items-end gap-1">
+                                            <Link
+                                                href={checkoutUrl}
+                                                onClick={handleCheckoutClick}
+                                                className={`inline-flex items-center px-4 py-2 text-sm font-medium rounded-md transition ${
+                                                    !canCheckout
+                                                        ? 'bg-gray-300 text-gray-500 cursor-not-allowed'
+                                                        : 'bg-[#6F4E37] text-white hover:bg-[#5A3E2B]'
+                                                }`}
+                                            >
+                                                Proceed to Checkout
+                                                <ArrowRightIcon className="ml-2 h-4 w-4" />
+                                            </Link>
+                                            {approval.hasBlockers && (
+                                                <p className="text-[10px] text-rose-700 font-medium text-right max-w-xs leading-tight">
+                                                    {approval.blockerMessage}
+                                                </p>
+                                            )}
+                                        </div>
                                     </div>
                                 </div>
 
@@ -704,6 +732,7 @@ export default function CartIndex() {
                                             item.customization_breakdown &&
                                             item.customization_breakdown.length > 0;
                                         const isExpanded = expandedId === item.id;
+                                        const isRejected = item.customization_status === 'rejected';
 
                                         const finishOpt = item.customization_data?.finish_option;
                                         const finishLabel =
@@ -742,6 +771,42 @@ export default function CartIndex() {
                                                                     </span>
                                                                 )}
                                                             </h3>
+
+                                                            {/* ── NEW (Phase 2): status badge ── */}
+                                                            {item.customization_status &&
+                                                                item.customization_status !== 'not_required' && (
+                                                                    <div className="mt-1.5 flex">
+                                                                        <CustomizationStatusBadge
+                                                                            status={item.customization_status}
+                                                                            rejectionReason={item.rejection_reason}
+                                                                        />
+                                                                    </div>
+                                                                )}
+
+                                                            {/* ── NEW (Phase 2): rejection reason box ── */}
+                                                            {isRejected && (
+                                                                <div className="mt-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-900">
+                                                                    <p className="font-semibold mb-1">
+                                                                        Customization rejected
+                                                                    </p>
+                                                                    {item.rejection_reason ? (
+                                                                        <p className="text-rose-800 leading-snug">
+                                                                            {item.rejection_reason}
+                                                                        </p>
+                                                                    ) : (
+                                                                        <p className="text-rose-800 italic">
+                                                                            No reason provided.
+                                                                        </p>
+                                                                    )}
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => goToEdit(item.id)}
+                                                                        className="mt-1.5 inline-block font-semibold text-rose-700 underline hover:text-rose-900"
+                                                                    >
+                                                                        Edit customization →
+                                                                    </button>
+                                                                </div>
+                                                            )}
 
                                                             {finishLabel && (
                                                                 <p className="text-xs text-gray-600 mt-0.5">

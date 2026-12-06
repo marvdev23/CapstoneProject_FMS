@@ -211,6 +211,12 @@ public function store(Request $request)
             'parts.*.designs.*.existing_image_path' => 'nullable|string',
             'parts.*.designs.*.additional_cost'     => 'nullable|numeric|min:0',
                         'parts.*.designs.*.additional_labor_cost' => 'nullable|numeric|min:0',
+
+            // ─── Preview compositor ───
+'canvas_width'                 => 'nullable|integer|min:1|max:10000',
+'canvas_height'                => 'nullable|integer|min:1|max:10000',
+'variants.*.base_image'        => 'nullable|image|max:10240',
+'variants.*.remove_base_image' => 'nullable|boolean',
         ]);
 
         Log::info('[PRODUCT CREATE] Validation passed', array_merge($logContext, [
@@ -460,6 +466,12 @@ public function store(Request $request)
             'parts.*.designs.*.existing_image_path' => 'nullable|string',
             'parts.*.designs.*.additional_cost' => 'nullable|numeric|min:0',
                         'parts.*.designs.*.additional_labor_cost' => 'nullable|numeric|min:0',
+
+            // ─── Preview compositor ───
+'canvas_width'                 => 'nullable|integer|min:1|max:10000',
+'canvas_height'                => 'nullable|integer|min:1|max:10000',
+'variants.*.base_image'        => 'nullable|image|max:10240',
+'variants.*.remove_base_image' => 'nullable|boolean',
         ]);
 
         DB::beginTransaction();
@@ -854,12 +866,9 @@ private function getPerUnitMaterialRequirements(Product $product): array
     $keepIds = [];
 
     foreach ($variantsData as $i => $v) {
-        // ── Resolve the wood material this variant refers to ──
         $materialId = !empty($v['material_id']) ? (int) $v['material_id'] : null;
         $material   = $materialId ? Material::find($materialId) : null;
 
-        // Wood-type name comes from the Material; slug auto-generates.
-        // Fallbacks preserve legacy variants that had no material attached.
         $name = $material?->name ?? ($v['name'] ?? 'Wood Type');
         $slug = \Illuminate\Support\Str::slug($v['slug'] ?? $name) ?: ('wood-type-' . $i);
 
@@ -876,17 +885,37 @@ private function getPerUnitMaterialRequirements(Product $product): array
         $incomingId = !empty($v['id']) ? (int) $v['id'] : null;
 
         if ($incomingId && in_array($incomingId, $existingIds, true)) {
-            // Existing wood type → update
             $variant = ProductVariant::find($incomingId);
+
+            // ── Base compositing image on EXISTING variant ──
+            $baseFile = $request->file("variants.{$i}.base_image");
+            if ($baseFile) {
+                if ($variant->base_image_path) {
+                    Storage::disk('public')->delete($variant->base_image_path);
+                }
+                $payload['base_image_path'] = $baseFile->store('products/variants/base', 'public');
+            }
+            if (!empty($v['remove_base_image'])) {
+                if ($variant->base_image_path) {
+                    Storage::disk('public')->delete($variant->base_image_path);
+                }
+                $payload['base_image_path'] = null;
+            }
+
             $variant->update($payload);
         } else {
-            // New wood type → create
+            // ── New wood type ──
+            $baseFile = $request->file("variants.{$i}.base_image");
+            if ($baseFile) {
+                $payload['base_image_path'] = $baseFile->store('products/variants/base', 'public');
+            }
+
             $variant = $product->variants()->create($payload);
         }
 
         $keepIds[] = (int) $variant->id;
 
-        // ── Remove variant images flagged for deletion ──
+        // ── Remove variant images flagged for deletion (unchanged) ──
         if (!empty($v['delete_images'])) {
             $toDelete = ProductImage::where('variant_id', $variant->id)
                 ->whereIn('id', $v['delete_images'])
@@ -897,7 +926,7 @@ private function getPerUnitMaterialRequirements(Product $product): array
             }
         }
 
-        // ── Upload new FINISHED-PRODUCT images for this wood type ──
+        // ── Upload new finished-product images (unchanged) ──
         $files = $request->file("variants.{$i}.images");
         if (!empty($files)) {
             $existingCount = $variant->images()->count();
@@ -914,14 +943,18 @@ private function getPerUnitMaterialRequirements(Product $product): array
         }
     }
 
-    // ── Delete wood types the admin removed from the form ──
+    // ── Delete wood types removed from the form — ALSO clean up base files ──
     $toDelete = array_diff($existingIds, $keepIds);
     if (!empty($toDelete)) {
-        ProductVariant::whereIn('id', $toDelete)->delete();
+        $doomed = ProductVariant::whereIn('id', $toDelete)->get();
+        foreach ($doomed as $dv) {
+            if ($dv->base_image_path) {
+                Storage::disk('public')->delete($dv->base_image_path);
+            }
+            $dv->delete();
+        }
     }
 }
-
-
 
 
     private function syncMaterials(Product $product, $materialsData = null)

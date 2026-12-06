@@ -79,7 +79,7 @@ Route::prefix('driver')->group(function () {
     // KIOSK ROUTES
     // ────────────────────────────────────────────────────────
     Route::prefix('kiosk')->middleware('kiosk')->group(function () {
-        
+
         // We can reuse your existing public ShopController for products!
         Route::get('shop',             [\App\Http\Controllers\Api\V1\ShopController::class, 'index']);
         Route::get('categories',       [\App\Http\Controllers\Api\V1\ShopController::class, 'categories']);
@@ -90,6 +90,9 @@ Route::prefix('driver')->group(function () {
         Route::post('cart/add',               [\App\Http\Controllers\Api\V1\Kiosk\CartController::class, 'add']);
         Route::put('cart/update',             [\App\Http\Controllers\Api\V1\Kiosk\CartController::class, 'update']);
         Route::delete('cart/remove',          [\App\Http\Controllers\Api\V1\Kiosk\CartController::class, 'remove']);
+
+                Route::put('cart/{cart}/customization', [\App\Http\Controllers\Api\V1\Kiosk\CartController::class, 'updateCustomization'])
+            ->whereNumber('cart');
 
         // Kiosk Checkout
         Route::post('checkout/cash',  [\App\Http\Controllers\Api\V1\Kiosk\CheckoutController::class, 'cash']);

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { Link, usePage } from '@inertiajs/react';
+import { Link, usePage, router } from '@inertiajs/react';
 import {
     BellIcon,
     BellAlertIcon,
@@ -9,41 +9,80 @@ import {
     ArrowPathIcon,
     InboxIcon,
     BanknotesIcon,
+    CheckBadgeIcon,
+    XCircleIcon,
+    ClockIcon,
+    TruckIcon,
+    CheckCircleIcon,
+    WrenchScrewdriverIcon,
 } from '@heroicons/react/24/outline';
 import { Transition } from '@headlessui/react';
 import axios from 'axios';
 
-export default function NotificationBell() {
+const POLL_INTERVAL_MS = 30_000;
+
+export default function NotificationBell({ theme = 'dark' }) {
     const { auth, unreadNotifications } = usePage().props;
     const user = auth?.user;
-    const [isOpen, setIsOpen] = useState(false);
+    const isDark = theme === 'dark';
+
+    const [isOpen, setIsOpen]               = useState(false);
     const [notifications, setNotifications] = useState([]);
-    const [unreadCount, setUnreadCount] = useState(unreadNotifications || 0);
-    const [loading, setLoading] = useState(false);
-    const dropdownRef = useRef(null);
-    const pollingInterval = useRef(null);
+    const [unreadCount, setUnreadCount]     = useState(unreadNotifications || 0);
+    const [loading, setLoading]             = useState(false);
+    const dropdownRef                       = useRef(null);
 
-    // ✅ Role-specific "View all" route
-    const viewAllRoute = user?.role?.slug === 'admin'
-        ? route('admin.notifications.index')
-        : route('manager.notifications.index');
+    /* ── Role-aware "View all" route ── */
+    const viewAllRoute = (() => {
+        const role = user?.role?.slug;
+        if (role === 'admin')   return route('admin.notifications.index');
+        if (role === 'manager') return route('manager.notifications.index');
+        return route('notifications.index'); // customer + fallback
+    })();
 
-    // Polling for new notifications (every 15 seconds)
+    /* ── Sync from shared prop when the page re-renders ── */
     useEffect(() => {
+        if (typeof unreadNotifications === 'number') {
+            setUnreadCount(unreadNotifications);
+        }
+    }, [unreadNotifications]);
+
+    /* ── Polling ── */
+    useEffect(() => {
+        if (!user) return;
+
+        let cancelled = false;
+
         const fetchUnreadCount = async () => {
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
             try {
-                const response = await axios.get('/notifications/unread-count');
-                setUnreadCount(response.data.count || 0);
-            } catch (error) {
-                // ignore
+                const { data } = await axios.get('/notifications/unread-count');
+                if (!cancelled) setUnreadCount(Number(data.count) || 0);
+            } catch (_) {
+                /* silent */
             }
         };
 
-        pollingInterval.current = setInterval(fetchUnreadCount, 15000);
-        return () => clearInterval(pollingInterval.current);
-    }, []);
+        const interval = setInterval(fetchUnreadCount, POLL_INTERVAL_MS);
 
-    // Close dropdown on outside click
+        const onVisibility = () => {
+            if (document.visibilityState === 'visible') fetchUnreadCount();
+        };
+        document.addEventListener('visibilitychange', onVisibility);
+
+        const offNavigate = router.on('navigate', () => {
+            setTimeout(fetchUnreadCount, 300);
+        });
+
+        return () => {
+            cancelled = true;
+            clearInterval(interval);
+            document.removeEventListener('visibilitychange', onVisibility);
+            offNavigate();
+        };
+    }, [user?.id]);
+
+    /* ── Click outside ── */
     useEffect(() => {
         function handleClickOutside(event) {
             if (dropdownRef.current && !dropdownRef.current.contains(event.target)) {
@@ -57,13 +96,12 @@ export default function NotificationBell() {
     const fetchNotifications = async () => {
         setLoading(true);
         try {
-            const response = await axios.get('/notifications/json');
-            const data = response.data;
-            setNotifications(Array.isArray(data) ? data : []);
-            const unread = (Array.isArray(data) ? data : []).filter(n => !n.is_read).length;
-            setUnreadCount(unread);
-        } catch (error) {
-            console.error('Failed to fetch notifications', error);
+            const { data } = await axios.get('/notifications/json');
+            const list = Array.isArray(data) ? data : [];
+            setNotifications(list);
+            setUnreadCount(list.filter((n) => !n.is_read).length);
+        } catch (err) {
+            console.error('Failed to fetch notifications', err);
             setNotifications([]);
         } finally {
             setLoading(false);
@@ -71,88 +109,114 @@ export default function NotificationBell() {
     };
 
     const toggleDropdown = async () => {
-        if (!isOpen) {
-            await fetchNotifications();
-        }
-        setIsOpen(!isOpen);
+        if (!isOpen) await fetchNotifications();
+        setIsOpen((v) => !v);
     };
 
     const markAsRead = async (id) => {
         try {
             await axios.post(`/notifications/${id}/read`);
-            setNotifications(prev =>
-                prev.map(n => n.id === id ? { ...n, is_read: true, read_at: new Date().toISOString() } : n)
+            setNotifications((prev) =>
+                prev.map((n) =>
+                    n.id === id
+                        ? { ...n, is_read: true, read_at: new Date().toISOString() }
+                        : n
+                )
             );
-            setUnreadCount(prev => Math.max(0, prev - 1));
-        } catch (error) {
-            console.error('Failed to mark as read', error);
+            setUnreadCount((prev) => Math.max(0, prev - 1));
+        } catch (err) {
+            console.error('Failed to mark as read', err);
         }
     };
 
     const markAllRead = async () => {
         try {
             await axios.post('/notifications/mark-all-read');
-            setNotifications(prev =>
-                prev.map(n => ({ ...n, is_read: true, read_at: new Date().toISOString() }))
+            setNotifications((prev) =>
+                prev.map((n) => ({ ...n, is_read: true, read_at: new Date().toISOString() }))
             );
             setUnreadCount(0);
-        } catch (error) {
-            console.error('Failed to mark all as read', error);
+        } catch (err) {
+            console.error('Failed to mark all as read', err);
         }
     };
 
     const handleNotificationClick = async (notification) => {
+        const url = notification.data?.route || notification.data?.url;
         if (!notification.is_read) {
             await markAsRead(notification.id);
         }
-        if (notification.data?.route) {
-            window.location.href = notification.data.route;
+        setIsOpen(false);
+        if (url) {
+            router.visit(url);
         }
     };
 
     const formatDate = (dateString) => {
+        if (!dateString) return '';
         const date = new Date(dateString);
         const now = new Date();
         const diff = now - date;
-        if (diff < 60000) return 'Just now';
-        if (diff < 3600000) return `${Math.floor(diff / 60000)} min ago`;
-        if (diff < 86400000) return `${Math.floor(diff / 3600000)}h ago`;
-        if (diff < 172800000) return 'Yesterday';
-        return date.toLocaleDateString();
+        if (diff < 60_000)       return 'Just now';
+        if (diff < 3_600_000)    return `${Math.floor(diff / 60_000)} min ago`;
+        if (diff < 86_400_000)   return `${Math.floor(diff / 3_600_000)}h ago`;
+        if (diff < 172_800_000)  return 'Yesterday';
+        return date.toLocaleDateString('en-PH', { month: 'short', day: 'numeric' });
     };
 
-    // ✅ Icon mapping – includes payment
-   const getIcon = (type) => {
-    const icons = {
-        material_request: DocumentTextIcon,
-        purchase_order: ClipboardDocumentListIcon,
-        goods_receipt: ArchiveBoxIcon,
-        replacement_request: ArrowPathIcon,
-        payment: BanknotesIcon,
-        remaining_balance_payment: BanknotesIcon, // ✅ new
-    };
-    return icons[type] || InboxIcon;
-};
+    /* ── Icon + colour map ── */
+    const getIcon = (type) => ({
+        // existing
+        material_request:           DocumentTextIcon,
+        purchase_order:             ClipboardDocumentListIcon,
+        goods_receipt:              ArchiveBoxIcon,
+        replacement_request:        ArrowPathIcon,
+        payment:                    BanknotesIcon,
+        remaining_balance_payment:  BanknotesIcon,
+        // customization
+        customization_approved:     CheckBadgeIcon,
+        customization_rejected:     XCircleIcon,
+        // order lifecycle
+        order_processing:           ClockIcon,
+        order_shipped:              TruckIcon,
+        order_delivered:            CheckCircleIcon,
+        order_completed:            CheckBadgeIcon,
+        production_completed:       WrenchScrewdriverIcon,
+        // delivery lifecycle
+        delivery_picked_up:         TruckIcon,
+        delivery_in_transit:        TruckIcon,
+        delivery_delivered:         CheckCircleIcon,
+        delivery_completed:         CheckBadgeIcon,
+    }[type] || InboxIcon);
 
-const getIconColor = (type) => {
-    const colors = {
-        payment: 'text-green-600',
-        remaining_balance_payment: 'text-emerald-600', // ✅ new
-        material_request: 'text-[#6F4E37]',
-        purchase_order: 'text-[#6F4E37]',
-        goods_receipt: 'text-[#6F4E37]',
-        replacement_request: 'text-[#6F4E37]',
-    };
-    return colors[type] || 'text-[#6F4E37]';
-}; 
+    const getIconColor = (type) => ({
+        // existing
+        material_request:           'text-[#6F4E37]',
+        purchase_order:             'text-[#6F4E37]',
+        goods_receipt:              'text-[#6F4E37]',
+        replacement_request:        'text-[#6F4E37]',
+        payment:                    'text-green-600',
+        remaining_balance_payment:  'text-emerald-600',
+        // customization
+        customization_approved:     'text-emerald-600',
+        customization_rejected:     'text-rose-600',
+        // order lifecycle
+        order_processing:           'text-amber-600',
+        order_shipped:              'text-blue-600',
+        order_delivered:            'text-emerald-600',
+        order_completed:            'text-emerald-600',
+        production_completed:       'text-amber-600',
+        // delivery lifecycle
+        delivery_picked_up:         'text-amber-600',
+        delivery_in_transit:        'text-blue-600',
+        delivery_delivered:         'text-emerald-600',
+        delivery_completed:         'text-emerald-600',
+    }[type] || 'text-[#6F4E37]');
 
-    // ✅ Payment status badge helper
     const renderPaymentBadge = (notification) => {
-        if (notification.type !== 'payment' || !notification.data?.status) {
-            return null;
-        }
+        if (notification.type !== 'payment' || !notification.data?.status) return null;
 
-        const status = notification.data.status;
+        const status    = notification.data.status;
         const remaining = Number(notification.data.remaining_balance || 0);
 
         const badgeClasses =
@@ -170,9 +234,7 @@ const getIconColor = (type) => {
                     : status;
 
         return (
-            <span
-                className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium mt-1 ${badgeClasses}`}
-            >
+            <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium mt-1 ${badgeClasses}`}>
                 {label}
             </span>
         );
@@ -180,19 +242,20 @@ const getIconColor = (type) => {
 
     const displayNotifications = Array.isArray(notifications) ? notifications.slice(0, 20) : [];
 
+    const buttonClass = isDark
+        ? 'relative p-1.5 rounded-full text-white hover:text-gray-200 hover:bg-white/10 transition-colors duration-200 focus:outline-none'
+        : 'relative p-2 rounded-full text-stone-500 hover:text-stone-800 hover:bg-stone-100/80 transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-[#C4A484]/40';
+
     return (
         <div className="relative" ref={dropdownRef}>
-            <button
-                onClick={toggleDropdown}
-                className="relative p-1.5 rounded-full text-white hover:text-gray-200 hover:bg-white/10 transition-colors duration-200 focus:outline-none"
-            >
+            <button onClick={toggleDropdown} className={buttonClass} aria-label="Notifications">
                 {unreadCount > 0 ? (
                     <BellAlertIcon className="h-5 w-5" />
                 ) : (
                     <BellIcon className="h-5 w-5" />
                 )}
                 {unreadCount > 0 && (
-                    <span className="absolute -top-1 -right-1 bg-red-500 text-white text-xs font-bold rounded-full h-5 w-5 flex items-center justify-center ring-2 ring-white shadow-sm">
+                    <span className="absolute -top-1 -right-1 bg-red-500 text-white text-xs font-bold rounded-full h-5 w-5 flex items-center justify-center ring-2 ring-white shadow-sm tabular-nums">
                         {unreadCount > 99 ? '99+' : unreadCount}
                     </span>
                 )}
@@ -207,7 +270,7 @@ const getIconColor = (type) => {
                 leaveFrom="opacity-100 scale-100"
                 leaveTo="opacity-0 scale-95"
             >
-                <div className="absolute right-0 mt-2 w-80 sm:w-96 bg-white rounded-xl shadow-lg border border-gray-100/50 overflow-hidden z-50 max-h-[500px] flex flex-col">
+                <div className="absolute right-0 mt-2 w-[calc(100vw-2rem)] max-w-sm sm:w-96 bg-white rounded-xl shadow-lg border border-gray-100/50 overflow-hidden z-50 max-h-[500px] flex flex-col">
                     {/* Header */}
                     <div className="flex items-center justify-between px-4 py-3 border-b border-gray-100 bg-gray-50/50">
                         <h3 className="text-sm font-semibold text-gray-900">Notifications</h3>
@@ -229,7 +292,7 @@ const getIconColor = (type) => {
                         </div>
                     </div>
 
-                    {/* Notifications list */}
+                    {/* List */}
                     <div className="overflow-y-auto flex-1 divide-y divide-gray-50">
                         {loading ? (
                             <div className="flex items-center justify-center py-8">
@@ -242,13 +305,15 @@ const getIconColor = (type) => {
                             </div>
                         ) : (
                             displayNotifications.map((notification) => {
-                                const Icon = getIcon(notification.type);
+                                const Icon      = getIcon(notification.type);
                                 const iconColor = getIconColor(notification.type);
                                 return (
                                     <div
                                         key={notification.id}
                                         className={`px-4 py-3 hover:bg-gray-50/80 transition-colors cursor-pointer ${
-                                            !notification.is_read ? 'bg-blue-50/30 border-l-2 border-blue-500' : ''
+                                            !notification.is_read
+                                                ? 'bg-blue-50/30 border-l-2 border-blue-500'
+                                                : ''
                                         }`}
                                         onClick={() => handleNotificationClick(notification)}
                                     >
@@ -265,19 +330,16 @@ const getIconColor = (type) => {
                                                 </p>
                                                 {notification.data?.reference_number && (
                                                     <p className="text-xs text-gray-400 mt-0.5">
-                                                        #{notification.data.reference_number}
+                                                        {notification.data.reference_number}
                                                     </p>
                                                 )}
-
-                                                {/* ✅ Payment status badge */}
                                                 {renderPaymentBadge(notification)}
-
                                                 <p className="text-xs text-gray-400 mt-1">
                                                     {formatDate(notification.created_at)}
                                                 </p>
                                             </div>
                                             {!notification.is_read && (
-                                                <span className="flex-shrink-0 mt-1 ml-1 w-2 h-2 rounded-full bg-blue-500"></span>
+                                                <span className="flex-shrink-0 mt-1 ml-1 w-2 h-2 rounded-full bg-blue-500" />
                                             )}
                                         </div>
                                     </div>
@@ -286,7 +348,7 @@ const getIconColor = (type) => {
                         )}
                     </div>
 
-                    {displayNotifications.length > 0 && notifications.length > 20 && (
+                    {notifications.length > 20 && (
                         <div className="px-4 py-2 border-t border-gray-100 text-center">
                             <Link
                                 href={viewAllRoute}

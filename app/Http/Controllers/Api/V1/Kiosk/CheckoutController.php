@@ -24,9 +24,6 @@ class CheckoutController extends Controller
         $this->calculator = $calculator;
     }
 
-    /**
-     * Kiosk Cash Checkout
-     */
     public function cash(Request $request)
     {
         $validated = $request->validate([
@@ -37,21 +34,27 @@ class CheckoutController extends Controller
             'latitude'         => 'required|numeric',
             'longitude'        => 'required|numeric',
             'notes'            => 'nullable|string',
-            // Payment Split Fields
-            // Payment Split Fields
-'payment_plan' => 'required|in:full,half',
-'balance_payment_method' => 'nullable|required_if:payment_plan,half|in:cash,gcash',
+
+            'downpayment_percent'    => 'nullable|numeric|min:50|max:100',
+            'balance_payment_method' => 'nullable|in:cash,gcash',
+            'payment_plan'           => 'nullable|in:full,half',
         ]);
 
         $kioskId = $request->kiosk_id;
-        $paymentPlan = $validated['payment_plan'];
-        $balanceMethod = $validated['balance_payment_method'] ?? null;
-        $notes = $validated['notes'] ?? '';
 
-        // Append split info to notes so the Admin knows what to collect
-        if ($paymentPlan === 'half') {
-            $balanceLabel = $balanceMethod === 'gcash' ? 'E-Wallet/GCash' : 'Cash on Delivery';
-            $notes .= "\n[Kiosk Split Payment] 50% Downpayment due now via Cash. Remaining 50% balance via {$balanceLabel}.";
+        $downpaymentPercent = 50.0;
+        if (isset($validated['downpayment_percent']) && $validated['downpayment_percent'] !== null) {
+            $downpaymentPercent = (float) $validated['downpayment_percent'];
+        } elseif (($validated['payment_plan'] ?? null) === 'full') {
+            $downpaymentPercent = 100.0;
+        } elseif (($validated['payment_plan'] ?? null) === 'half') {
+            $downpaymentPercent = 50.0;
+        }
+        $downpaymentPercent = min(100, max(50, $downpaymentPercent));
+
+        $balanceMethod = null;
+        if ($downpaymentPercent < 100) {
+            $balanceMethod = $validated['balance_payment_method'] ?? 'cash';
         }
 
         $query = Cart::with(['product', 'variant'])->where('kiosk_id', $kioskId);
@@ -65,82 +68,19 @@ class CheckoutController extends Controller
             return response()->json(['message' => 'Cart is empty.'], 422);
         }
 
-        $deliveryResult = $this->calculator->resolve(
-            (float) $validated['latitude'],
-            (float) $validated['longitude']
-        );
-
-        if (!$deliveryResult['deliverable']) {
-            return response()->json(['message' => 'Out of delivery range.'], 422);
-        }
-
-        $order = $this->orderService->createFromCartItems($cartItems, [
-            'source'           => 'kiosk',
-            'kiosk_id'         => $kioskId,
-            'user_id'          => null,
-            'customer_name'    => $validated['customer_name'],
-            'customer_phone'   => $validated['customer_phone'],
-            'shipping_address' => $validated['shipping_address'],
-            'latitude'         => $validated['latitude'],
-            'longitude'        => $validated['longitude'],
-            'notes'            => trim($notes),
-            'delivery_fee'     => $deliveryResult['fee'],
-            'delivery_zone'    => $deliveryResult['tier']['label'] ?? null,
-
-            // Kiosk Cash Overrides:
-            'status'           => 'pending',
-            'payment_status'   => 'pending', // Always pending until cashier confirms
-            'payment_method'   => null,
-            'payment_type'     => null, // Do not create a Payment record yet
-        ]);
-
-        return response()->json([
-            'message' => 'Order placed. Please proceed to the cashier.',
-            'data'    => [
-                'order_id'     => $order->id,
-                'order_number' => $order->order_number,
-                'total'        => $order->total,
-            ]
-        ], 201);
-    }
-
-    /**
-     * Kiosk GCash Checkout - Step 1: Generate PayMongo Session
-     */
-    public function gcash(Request $request)
-    {
-        $validated = $request->validate([
-            'customer_name'    => 'required|string|max:255',
-            'customer_phone'   => 'required|string|max:20',
-            'shipping_address' => 'required|string|max:1000',
-            'selected_ids'     => 'nullable|string',
-            'latitude'         => 'required|numeric',
-            'longitude'        => 'required|numeric',
-            'notes'            => 'nullable|string',
-           // Payment Split Fields
-            'payment_plan' => 'required|in:full,half',
-            'balance_payment_method' => 'nullable|required_if:payment_plan,half|in:cash,gcash',
-        ]);
-
-        $kioskId = $request->kiosk_id;
-        $paymentPlan = $validated['payment_plan'];
-        $balanceMethod = $validated['balance_payment_method'] ?? null;
-        $notes = $validated['notes'] ?? '';
-
-        if ($paymentPlan === 'half') {
-            $balanceLabel = $balanceMethod === 'gcash' ? 'E-Wallet/GCash' : 'Cash on Delivery';
-            $notes .= "\n[Kiosk Split Payment] 50% Downpayment via GCash. Remaining 50% balance via {$balanceLabel}.";
-        }
-
-        $query = Cart::with(['product', 'variant'])->where('kiosk_id', $kioskId);
-        if (!empty($validated['selected_ids'])) {
-            $selectedIds = array_filter(explode(',', $validated['selected_ids']));
-            $query->whereIn('id', $selectedIds);
-        }
-        $cartItems = $query->get();
-
-        if ($cartItems->isEmpty()) {
-            return response()->json(['message' => 'Cart is empty.'], 422);
+        $blockedPending  = $cartItems->where('customization_status', 'pending');
+        $blockedRejected = $cartItems->where('customization_status', 'rejected');
+        if ($blockedPending->isNotEmpty() || $blockedRejected->isNotEmpty()) {
+            $messages = [];
+            if ($blockedPending->isNotEmpty()) $messages[] = $blockedPending->count() . ' item(s) awaiting admin approval';
+            if ($blockedRejected->isNotEmpty()) $messages[] = $blockedRejected->count() . ' item(s) rejected — please edit or remove';
+            return response()->json([
+                'message' => 'Cannot checkout yet: ' . implode('; ', $messages) . '.',
+                'blocked' => [
+                    'pending'  => $blockedPending->pluck('id')->toArray(),
+                    'rejected' => $blockedRejected->pluck('id')->toArray(),
+                ],
+            ], 422);
         }
 
         $deliveryResult = $this->calculator->resolve(
@@ -161,11 +101,159 @@ class CheckoutController extends Controller
         }
         $total = round($subtotal + (float) $deliveryResult['fee'], 2);
 
-        $paymentType = $paymentPlan === 'half' ? 'down_payment' : 'full_payment';
-        $amountToPay = $paymentPlan === 'half' ? round($total * 0.5, 2) : $total;
+        $downpaymentAmount = round($total * ($downpaymentPercent / 100), 2);
+        $remainingAmount   = round($total - $downpaymentAmount, 2);
+        $paymentType       = $downpaymentPercent >= 100 ? 'full_payment' : 'down_payment';
+
+        $notes = $validated['notes'] ?? '';
+        if ($downpaymentPercent < 100) {
+            $balanceLabel = $balanceMethod === 'gcash' ? 'E-Wallet/GCash' : 'Cash on Delivery';
+            $notes .= "\n[Kiosk Split Payment] {$downpaymentPercent}% Downpayment (₱" . number_format($downpaymentAmount, 2) . ") due at cashier. Remaining " . (100 - $downpaymentPercent) . "% (₱" . number_format($remainingAmount, 2) . ") via {$balanceLabel}.";
+        } else {
+            $notes .= "\n[Kiosk Full Payment] 100% payment (₱" . number_format($total, 2) . ") due at cashier.";
+        }
+
+        $order = $this->orderService->createFromCartItems($cartItems, [
+            'source'           => 'kiosk',
+            'kiosk_id'         => $kioskId,
+            'user_id'          => null,
+            'customer_name'    => $validated['customer_name'],
+            'customer_phone'   => $validated['customer_phone'],
+            'shipping_address' => $validated['shipping_address'],
+            'latitude'         => $validated['latitude'],
+            'longitude'        => $validated['longitude'],
+            'notes'            => trim($notes),
+            'delivery_fee'     => $deliveryResult['fee'],
+            'delivery_zone'    => $deliveryResult['tier']['label'] ?? null,
+
+            'status'           => 'pending',
+            'payment_status'   => 'pending',
+            'payment_method'   => null,
+            'payment_type'     => null,
+
+            'amount_to_pay'          => $downpaymentAmount,
+            'downpayment_percent'    => $downpaymentPercent,
+            'downpayment_amount'     => $downpaymentAmount,
+            'remaining_amount'       => $remainingAmount,
+            // 👇 ADDED THIS LINE 👇
+            'balance_payment_method' => $balanceMethod,
+        ]);
+
+        Log::info('[KIOSK CASH] Order created', [
+            'kiosk_id'            => $kioskId,
+            'order_number'        => $order->order_number,
+            'total'               => $total,
+            'downpayment_percent' => $downpaymentPercent,
+            'downpayment_amount'  => $downpaymentAmount,
+            'remaining_amount'    => $remainingAmount,
+            'balance_method'      => $balanceMethod,
+        ]);
+
+        return response()->json([
+            'message' => 'Order placed. Please proceed to the cashier.',
+            'data'    => [
+                'order_id'            => $order->id,
+                'order_number'        => $order->order_number,
+                'total'               => $order->total,
+                'downpayment_percent' => $downpaymentPercent,
+                'downpayment_amount'  => $downpaymentAmount,
+                'remaining_amount'    => $remainingAmount,
+                'balance_method'      => $balanceMethod,
+            ],
+        ], 201);
+    }
+
+    public function gcash(Request $request)
+    {
+        $validated = $request->validate([
+            'customer_name'    => 'required|string|max:255',
+            'customer_phone'   => 'required|string|max:20',
+            'shipping_address' => 'required|string|max:1000',
+            'selected_ids'     => 'nullable|string',
+            'latitude'         => 'required|numeric',
+            'longitude'        => 'required|numeric',
+            'notes'            => 'nullable|string',
+
+            'downpayment_percent'    => 'nullable|numeric|min:50|max:100',
+            'balance_payment_method' => 'nullable|in:cash,gcash',
+            'payment_plan'           => 'nullable|in:full,half',
+        ]);
+
+        $kioskId = $request->kiosk_id;
+
+        $downpaymentPercent = 50.0;
+        if (isset($validated['downpayment_percent']) && $validated['downpayment_percent'] !== null) {
+            $downpaymentPercent = (float) $validated['downpayment_percent'];
+        } elseif (($validated['payment_plan'] ?? null) === 'full') {
+            $downpaymentPercent = 100.0;
+        } elseif (($validated['payment_plan'] ?? null) === 'half') {
+            $downpaymentPercent = 50.0;
+        }
+        $downpaymentPercent = min(100, max(50, $downpaymentPercent));
+
+        $balanceMethod = null;
+        if ($downpaymentPercent < 100) {
+            $balanceMethod = $validated['balance_payment_method'] ?? 'cash';
+        }
+
+        $query = Cart::with(['product', 'variant'])->where('kiosk_id', $kioskId);
+        if (!empty($validated['selected_ids'])) {
+            $selectedIds = array_filter(explode(',', $validated['selected_ids']));
+            $query->whereIn('id', $selectedIds);
+        }
+        $cartItems = $query->get();
+
+        if ($cartItems->isEmpty()) {
+            return response()->json(['message' => 'Cart is empty.'], 422);
+        }
+
+        $blockedPending  = $cartItems->where('customization_status', 'pending');
+        $blockedRejected = $cartItems->where('customization_status', 'rejected');
+        if ($blockedPending->isNotEmpty() || $blockedRejected->isNotEmpty()) {
+            $messages = [];
+            if ($blockedPending->isNotEmpty()) $messages[] = $blockedPending->count() . ' item(s) awaiting admin approval';
+            if ($blockedRejected->isNotEmpty()) $messages[] = $blockedRejected->count() . ' item(s) rejected — please edit or remove';
+            return response()->json([
+                'message' => 'Cannot checkout yet: ' . implode('; ', $messages) . '.',
+                'blocked' => [
+                    'pending'  => $blockedPending->pluck('id')->toArray(),
+                    'rejected' => $blockedRejected->pluck('id')->toArray(),
+                ],
+            ], 422);
+        }
+
+        $deliveryResult = $this->calculator->resolve(
+            (float) $validated['latitude'],
+            (float) $validated['longitude']
+        );
+
+        if (!$deliveryResult['deliverable']) {
+            return response()->json(['message' => 'Out of delivery range.'], 422);
+        }
+
+        $subtotal = 0.0;
+        foreach ($cartItems as $c) {
+            $base      = (float) ($c->variant?->price ?? $c->product->price);
+            $labor     = (float) ($c->product?->labor_cost ?? 0);
+            $surcharge = (float) ($c->customization_surcharge ?? 0);
+            $subtotal += ($base + $labor) * $c->quantity + $surcharge;
+        }
+        $total = round($subtotal + (float) $deliveryResult['fee'], 2);
+
+        $amountToPay     = round($total * ($downpaymentPercent / 100), 2);
+        $remainingAmount = round($total - $amountToPay, 2);
+        $paymentType     = $downpaymentPercent >= 100 ? 'full_payment' : 'down_payment';
+
+        $notes = $validated['notes'] ?? '';
+        if ($downpaymentPercent < 100) {
+            $balanceLabel = $balanceMethod === 'gcash' ? 'E-Wallet/GCash' : 'Cash on Delivery';
+            $notes .= "\n[Kiosk Split Payment] {$downpaymentPercent}% Downpayment via GCash (₱" . number_format($amountToPay, 2) . "). Remaining " . (100 - $downpaymentPercent) . "% (₱" . number_format($remainingAmount, 2) . ") via {$balanceLabel}.";
+        } else {
+            $notes .= "\n[Kiosk Full Payment] 100% payment via GCash (₱" . number_format($total, 2) . ").";
+        }
 
         $secretKey = config('services.paymongo.secret_key');
-        $baseUrl = rtrim(config('app.url'), '/');
+        $baseUrl   = rtrim(config('app.url'), '/');
 
         $successUrl = $baseUrl . '/api/v1/payment/mobile-done?status=success';
         $cancelUrl  = $baseUrl . '/api/v1/payment/mobile-done?status=cancel';
@@ -174,19 +262,25 @@ class CheckoutController extends Controller
         $amountInCentavos = (int) round($amountToPay * 100);
 
         $metadata = [
-            'source'           => 'kiosk',
-            'kiosk_id'         => $kioskId,
-            'customer_name'    => $validated['customer_name'],
-            'customer_phone'   => $validated['customer_phone'],
-            'shipping_address' => $validated['shipping_address'],
-            'latitude'         => (float) $validated['latitude'],
-            'longitude'        => (float) $validated['longitude'],
-            'notes'            => trim($notes),
-            'delivery_fee'     => (float) $deliveryResult['fee'],
-            'delivery_zone'    => $deliveryResult['tier']['label'] ?? null,
-            'total_amount'     => $total,
-            'amount_to_pay'    => $amountToPay,
-            'payment_type'     => $paymentType,
+            'source'              => 'kiosk',
+            'kiosk_id'            => $kioskId,
+            'customer_name'       => $validated['customer_name'],
+            'customer_phone'      => $validated['customer_phone'],
+            'shipping_address'    => $validated['shipping_address'],
+            'latitude'            => (float) $validated['latitude'],
+            'longitude'           => (float) $validated['longitude'],
+            'notes'               => trim($notes),
+            'delivery_fee'        => (float) $deliveryResult['fee'],
+            'delivery_zone'       => $deliveryResult['tier']['label'] ?? null,
+
+            'total_amount'        => $total,
+            'amount_to_pay'       => $amountToPay,
+            'payment_type'        => $paymentType,
+            'downpayment_percent' => $downpaymentPercent,
+            'downpayment_amount'  => $amountToPay,
+            'remaining_amount'    => $remainingAmount,
+            // 👇 ADDED THIS LINE 👇
+            'balance_payment_method' => $balanceMethod,
         ];
 
         try {
@@ -238,11 +332,14 @@ class CheckoutController extends Controller
 
             return response()->json([
                 'data' => [
-                    'checkout_url'     => $checkoutUrl,
-                    'session_id'       => $sessionId,
-                    'reference_number' => $referenceNumber,
-                    'total'            => $total,
-                    'amount_to_pay'    => $amountToPay,
+                    'checkout_url'        => $checkoutUrl,
+                    'session_id'          => $sessionId,
+                    'reference_number'    => $referenceNumber,
+                    'total'               => $total,
+                    'amount_to_pay'       => $amountToPay,
+                    'downpayment_percent' => $downpaymentPercent,
+                    'downpayment_amount'  => $amountToPay,
+                    'remaining_amount'    => $remainingAmount,
                 ],
             ], 201);
 
@@ -252,16 +349,12 @@ class CheckoutController extends Controller
         }
     }
 
-    /**
-     * Kiosk GCash Checkout - Step 2: Poll Status
-     */
     public function status(Request $request)
     {
         $validated = $request->validate(['session_id' => 'required|string']);
         $sessionId = $validated['session_id'];
-        $kioskId = $request->kiosk_id;
+        $kioskId   = $request->kiosk_id;
 
-        // 1. Idempotency check (has the order already been created?)
         $existingPayment = \App\Models\Payment::where('transaction_id', $sessionId)->first();
         if ($existingPayment) {
             $order = \App\Models\Order::find($existingPayment->order_id);
@@ -272,13 +365,11 @@ class CheckoutController extends Controller
             ]);
         }
 
-        // 2. Get Cache Data
         $cached = Cache::get('paymongo_kiosk:' . $sessionId);
         if (!$cached || $cached['metadata']['kiosk_id'] !== $kioskId) {
             return response()->json(['status' => 'failed', 'message' => 'Session expired or invalid.'], 404);
         }
 
-        // 3. Query PayMongo
         $secretKey = config('services.paymongo.secret_key');
         $client = new Client([
             'base_uri' => 'https://api.paymongo.com/v1/',
@@ -310,7 +401,6 @@ class CheckoutController extends Controller
             ], 202);
         }
 
-        // 4. Payment is successful! Create the order.
         $cartItems = Cart::with(['product', 'variant'])
             ->whereIn('id', $cached['cart_ids'])
             ->where('kiosk_id', $kioskId)
@@ -323,7 +413,6 @@ class CheckoutController extends Controller
         $meta = $cached['metadata'];
         $isDownPayment = ($meta['payment_type'] ?? 'full_payment') === 'down_payment';
 
-        // Let this throw a 500 if it fails, so we don't spin forever
         $order = $this->orderService->createFromCartItems($cartItems, [
             'source'           => 'kiosk',
             'kiosk_id'         => $kioskId,
@@ -343,6 +432,12 @@ class CheckoutController extends Controller
             'payment_type'     => $meta['payment_type'],
             'amount_to_pay'    => (float) $meta['amount_to_pay'],
             'transaction_id'   => $sessionId,
+
+            'downpayment_percent' => (float) ($meta['downpayment_percent'] ?? 100),
+            'downpayment_amount'  => (float) ($meta['downpayment_amount'] ?? $meta['amount_to_pay']),
+            'remaining_amount'    => (float) ($meta['remaining_amount'] ?? 0),
+            // 👇 ADDED THIS LINE 👇
+            'balance_payment_method' => $meta['balance_payment_method'] ?? null,
         ]);
 
         Cache::forget('paymongo_kiosk:' . $sessionId);

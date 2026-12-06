@@ -7,16 +7,18 @@ use Illuminate\Support\Facades\Storage;
 
 class ProductVariant extends Model
 {
-    protected $fillable = [
-        'product_id',
-        'material_id',
-        'name',
-        'slug',
-        'price',
-        'description',
-        'is_active',
-        'sort_order',
-    ];
+
+protected $fillable = [
+    'product_id',
+    'material_id',
+    'name',
+    'slug',
+    'price',
+    'description',
+    'is_active',
+    'sort_order',
+    'base_image_path',     // ← ADD
+];
 
     protected $casts = [
         'price'     => 'decimal:2',

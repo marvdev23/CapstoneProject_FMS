@@ -22,6 +22,7 @@ class OrderItem extends Model
         'assigned_by',
         'assigned_at',
         'labor_completed_at',
+        'preview_image_path',
 
         'finish_option',
 'finish_surcharge',

@@ -3,11 +3,12 @@ import { Head, useForm, Link } from '@inertiajs/react';
 import { useState, useEffect } from 'react';
 import {
     MapPinIcon, ShoppingBagIcon, CreditCardIcon,
-    CurrencyDollarIcon, ArrowLeftIcon, CheckCircleIcon, WrenchIcon, TruckIcon,
+    ArrowLeftIcon, CheckCircleIcon, WrenchIcon, TruckIcon,
     BanknotesIcon,
 } from '@heroicons/react/24/outline';
 import DeliveryZoneMap from '@/Components/DeliveryZoneMap';
 import LocationConfirmationModal from '@/Components/LocationConfirmationModal';
+import { formatPrice } from '@/Utils/formatPrice';
 
 export default function Checkout({
     cartItems = [],
@@ -29,6 +30,7 @@ export default function Checkout({
     const [customizationSurcharge] = useState(initialSurcharge);
     const [grandTotal, setGrandTotal] = useState(initialGrandTotal);
     const [downPayment, setDownPayment] = useState(initialDownPayment);
+    const [downpaymentPercent, setDownpaymentPercent] = useState(50);
 
     const [showConfirmationModal, setShowConfirmationModal] = useState(false);
     const [tempLat, setTempLat] = useState(null);
@@ -36,18 +38,19 @@ export default function Checkout({
     const [tempAddress, setTempAddress] = useState('');
     const [isLoadingLocation, setIsLoadingLocation] = useState(false);
 
-    const { data, setData, post, processing, errors } = useForm({
-        shipping_address: '',
-        notes: '',
-        payment_method: 'cash_on_delivery',
-        remaining_balance_method: 'cash_on_delivery',   // ← NEW: how the 50% balance will be settled
-        selected_ids: selectedIdsString,
-        latitude: null,
-        longitude: null,
-    });
+    const { data, setData, post, processing, errors, transform } = useForm({
+    shipping_address: '',
+    notes: '',
+    payment_method: 'cash_on_delivery',
+    remaining_balance_method: 'cash_on_delivery',
+    selected_ids: selectedIdsString,
+    latitude: null,
+    longitude: null,
+});
 
     const isCOD = data.payment_method === 'cash_on_delivery';
     const deliverable = deliveryResult?.deliverable ?? false;
+    const remainingBalance = Math.max(0, grandTotal - downPayment);
 
     /* Marker position: shows temp coords while confirming, else confirmed coords */
     const markerPosition =
@@ -60,8 +63,14 @@ export default function Checkout({
     useEffect(() => {
         const newGrandTotal = subtotal + customizationSurcharge + deliveryFee;
         setGrandTotal(newGrandTotal);
-        setDownPayment(newGrandTotal * 0.5);
-    }, [deliveryFee, subtotal, customizationSurcharge]);
+        setDownPayment(newGrandTotal * (downpaymentPercent / 100));
+    }, [deliveryFee, subtotal, customizationSurcharge, downpaymentPercent]);
+
+    const clampPercent = (raw) => {
+        const n = Number(raw);
+        if (!Number.isFinite(n) || isNaN(n)) return 50;
+        return Math.min(100, Math.max(50, Math.round(n)));
+    };
 
     const handleMapClick = async (lat, lng) => {
         setTempLat(lat);
@@ -103,33 +112,42 @@ export default function Checkout({
         setTempLng(null);
         setTempAddress('');
     };
+const handleSubmit = (e) => {
+    e.preventDefault();
+    if (!deliverable) {
+        alert('Please select a deliverable location on the map.');
+        return;
+    }
 
-    const handleSubmit = (e) => {
-        e.preventDefault();
-        if (!deliverable) {
-            alert('Please select a deliverable location on the map.');
-            return;
+    if (isCOD && (Number(downpaymentPercent) < 50 || Number(downpaymentPercent) > 100)) {
+        alert('Downpayment must be between 50% and 100%.');
+        return;
+    }
+
+    let finalNotes = data.notes || '';
+    if (isCOD && Number(downpaymentPercent) < 100) {
+        const methodLabel = data.remaining_balance_method === 'gcash'
+            ? 'GCash'
+            : 'Cash on Delivery';
+        const marker = `Remaining ${100 - Number(downpaymentPercent)}% (${formatPrice(remainingBalance)}) to be settled via ${methodLabel}.`;
+        if (!finalNotes.includes(marker)) {
+            finalNotes = finalNotes ? `${marker}\n\n${finalNotes}` : marker;
         }
+    }
 
-        // ── Capture the remaining-balance settlement preference in notes ──
-        // Appended only when the 50% option is chosen. Backend already
-        // validates 'notes' and stores it on the order — zero schema change.
-        let finalNotes = data.notes || '';
-        if (isCOD) {
-            const methodLabel = data.remaining_balance_method === 'gcash'
-                ? 'GCash'
-                : 'Cash on Delivery';
-            const marker = `Remaining 50% to be settled via ${methodLabel}.`;
-            if (!finalNotes.includes(marker)) {
-                finalNotes = finalNotes ? `${marker}\n\n${finalNotes}` : marker;
-            }
-        }
+    // ✅ transform() is the correct Inertia pattern for overriding the
+    // body right before submission — it runs against the freshest data
+    // and does NOT get swallowed like a second argument to post().
+    transform((currentData) => ({
+        ...currentData,
+        notes: finalNotes,
+        downpayment_percent: Number(downpaymentPercent) || 50,
+    }));
 
-        post(route('customer.checkout.store'), {
-            ...data,
-            notes: finalNotes,
-        });
-    };
+    post(route('customer.checkout.store'), {
+        preserveScroll: true,   // don't jump to top on validation errors
+    });
+};
 
     const getItemImage = (item) => {
         if (item.display_image_path) return `/storage/${item.display_image_path}`;
@@ -156,15 +174,15 @@ export default function Checkout({
     const paymentMethods = [
         {
             value: 'cash_on_delivery',
-            label: 'Downpayment (50%)',
+            label: 'Downpayment',
             icon: BanknotesIcon,
-            description: 'Pay 50% now via Gcash. The remaining 50% is settled when your order is delivered.',
+            description: 'Pay 50%–100% now via GCash. The remaining balance is settled when your order is delivered.',
         },
         {
             value: 'gcash',
             label: 'Full Payment',
             icon: CreditCardIcon,
-            description: 'Pay the entire amount now via Gcash.',
+            description: 'Pay the entire amount now via GCash.',
         },
     ];
 
@@ -224,7 +242,7 @@ export default function Checkout({
                                                     <span>{deliveryResult.distance_km} km</span>
                                                     <span className="text-gray-500">·</span>
                                                     <span className="font-medium">
-                                                        {deliveryFee === 0 ? 'Free delivery' : `₱${deliveryFee.toFixed(2)}`}
+                                                        {deliveryFee === 0 ? 'Free delivery' : formatPrice(deliveryFee)}
                                                     </span>
                                                 </p>
                                             )}
@@ -313,42 +331,143 @@ export default function Checkout({
                                             <p className="mt-1 text-sm text-red-600">{errors.payment_method}</p>
                                         )}
 
-                                        {/* ── Sub-selection: how to settle the remaining 50% ── */}
+                                        {/* ── Downpayment % + remaining settlement (only when COD) ── */}
                                         {isCOD && (
-                                            <div className="mt-3 ml-6 pl-4 border-l-2 border-[#6F4E37]/30 space-y-2">
-                                                <p className="text-xs font-semibold text-gray-700">
-                                                    How will you settle the remaining 50%?
-                                                </p>
-                                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                                    {remainingBalanceMethods.map((method) => {
-                                                        const Icon = method.icon;
-                                                        const selected = data.remaining_balance_method === method.value;
-                                                        return (
-                                                            <label
-                                                                key={method.value}
-                                                                className={`flex items-center gap-2 p-2.5 rounded-lg border cursor-pointer transition-colors ${
-                                                                    selected
-                                                                        ? 'border-[#6F4E37] bg-[#6F4E37]/5'
-                                                                        : 'border-gray-200 hover:border-gray-300 bg-white'
-                                                                }`}
-                                                            >
-                                                                <input
-                                                                    type="radio"
-                                                                    name="remaining_balance_method"
-                                                                    value={method.value}
-                                                                    checked={selected}
-                                                                    onChange={(e) => setData('remaining_balance_method', e.target.value)}
-                                                                    className="h-3.5 w-3.5 text-[#6F4E37] focus:ring-[#6F4E37]"
-                                                                />
-                                                                <Icon className={`h-4 w-4 shrink-0 ${selected ? 'text-[#6F4E37]' : 'text-gray-400'}`} />
-                                                                <span className="text-sm font-medium text-gray-900">{method.label}</span>
-                                                            </label>
-                                                        );
-                                                    })}
+                                            <div className="mt-3 ml-6 pl-4 border-l-2 border-[#6F4E37]/30 space-y-4">
+                                                {/* Percentage selection */}
+                                                <div>
+                                                    <div className="flex items-center justify-between mb-2">
+                                                        <p className="text-xs font-semibold text-gray-700">
+                                                            Downpayment Percentage
+                                                        </p>
+                                                        <span className="text-[10px] text-gray-500">
+                                                            50% minimum
+                                                        </span>
+                                                    </div>
+
+                                                    <div className="flex items-center gap-3 mb-2">
+                                                        <input
+                                                            type="range"
+                                                            min="50"
+                                                            max="100"
+                                                            step="1"
+                                                            value={downpaymentPercent}
+                                                            onChange={(e) =>
+                                                                setDownpaymentPercent(clampPercent(e.target.value))
+                                                            }
+                                                            className="flex-1 h-2 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-[#6F4E37]"
+                                                        />
+                                                        <div className="relative">
+                                                            <input
+                                                                type="number"
+                                                                min="50"
+                                                                max="100"
+                                                                step="1"
+                                                                value={downpaymentPercent}
+                                                                onChange={(e) => {
+                                                                    const raw = e.target.value;
+                                                                    if (raw === '') {
+                                                                        setDownpaymentPercent('');
+                                                                        return;
+                                                                    }
+                                                                    setDownpaymentPercent(raw);
+                                                                }}
+                                                                onBlur={(e) =>
+                                                                    setDownpaymentPercent(clampPercent(e.target.value))
+                                                                }
+                                                                className="w-20 text-center text-sm font-bold text-[#6F4E37] rounded-lg border-gray-200 pr-5 tabular-nums focus:border-[#6F4E37] focus:ring-1 focus:ring-[#6F4E37]"
+                                                            />
+                                                            <span className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-gray-400 pointer-events-none">
+                                                                %
+                                                            </span>
+                                                        </div>
+                                                    </div>
+
+                                                    {/* Quick presets */}
+                                                    <div className="flex flex-wrap gap-1.5">
+                                                        {[50, 60, 75, 100].map((pct) => {
+                                                            const active = Number(downpaymentPercent) === pct;
+                                                            return (
+                                                                <button
+                                                                    key={pct}
+                                                                    type="button"
+                                                                    onClick={() => setDownpaymentPercent(pct)}
+                                                                    className={`px-2.5 py-1 text-xs font-semibold rounded-md border transition-colors ${
+                                                                        active
+                                                                            ? 'bg-[#6F4E37] text-white border-[#6F4E37]'
+                                                                            : 'bg-white text-gray-700 border-gray-200 hover:border-[#6F4E37] hover:text-[#6F4E37]'
+                                                                    }`}
+                                                                >
+                                                                    {pct}%
+                                                                </button>
+                                                            );
+                                                        })}
+                                                    </div>
+
+                                                    {/* Live breakdown */}
+                                                    <div className="mt-3 bg-white rounded-lg border border-[#6F4E37]/20 p-2.5 space-y-1">
+                                                        <div className="flex justify-between text-xs">
+                                                            <span className="text-gray-600">
+                                                                Downpayment ({Number(downpaymentPercent) || 50}%)
+                                                            </span>
+                                                            <span className="font-bold text-[#6F4E37] tabular-nums">
+                                                                {formatPrice(downPayment)}
+                                                            </span>
+                                                        </div>
+                                                        <div className="flex justify-between text-xs">
+                                                            <span className="text-gray-600">Remaining balance</span>
+                                                            <span className="font-semibold text-stone-700 tabular-nums">
+                                                                {formatPrice(remainingBalance)}
+                                                            </span>
+                                                        </div>
+                                                    </div>
                                                 </div>
-                                                <p className="text-[11px] text-gray-500 leading-relaxed">
-                                                    The remaining balance is collected by our delivery team. Your choice will be noted on the order.
-                                                </p>
+
+                                                {/* Remaining settlement method — only if there's a balance */}
+                                                {Number(downpaymentPercent) < 100 && (
+                                                    <div className="space-y-2">
+                                                        <p className="text-xs font-semibold text-gray-700">
+                                                            How will you settle the remaining {100 - (Number(downpaymentPercent) || 50)}%?
+                                                        </p>
+                                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                                            {remainingBalanceMethods.map((method) => {
+                                                                const Icon = method.icon;
+                                                                const selected = data.remaining_balance_method === method.value;
+                                                                return (
+                                                                    <label
+                                                                        key={method.value}
+                                                                        className={`flex items-center gap-2 p-2.5 rounded-lg border cursor-pointer transition-colors ${
+                                                                            selected
+                                                                                ? 'border-[#6F4E37] bg-[#6F4E37]/5'
+                                                                                : 'border-gray-200 hover:border-gray-300 bg-white'
+                                                                        }`}
+                                                                    >
+                                                                        <input
+                                                                            type="radio"
+                                                                            name="remaining_balance_method"
+                                                                            value={method.value}
+                                                                            checked={selected}
+                                                                            onChange={(e) => setData('remaining_balance_method', e.target.value)}
+                                                                            className="h-3.5 w-3.5 text-[#6F4E37] focus:ring-[#6F4E37]"
+                                                                        />
+                                                                        <Icon className={`h-4 w-4 shrink-0 ${selected ? 'text-[#6F4E37]' : 'text-gray-400'}`} />
+                                                                        <span className="text-sm font-medium text-gray-900">{method.label}</span>
+                                                                    </label>
+                                                                );
+                                                            })}
+                                                        </div>
+                                                        <p className="text-[11px] text-gray-500 leading-relaxed">
+                                                            The remaining balance is collected by our delivery team. Your choice will be noted on the order.
+                                                        </p>
+                                                    </div>
+                                                )}
+
+                                                {/* Full-payment note when 100% */}
+                                                {Number(downpaymentPercent) >= 100 && (
+                                                    <p className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md p-2 leading-relaxed">
+                                                        You're paying the full amount now — no remaining balance to settle on delivery.
+                                                    </p>
+                                                )}
                                             </div>
                                         )}
                                     </div>
@@ -375,7 +494,11 @@ export default function Checkout({
                                         ) : (
                                             <>
                                                 <CheckCircleIcon className="h-5 w-5" />
-                                                {isCOD ? 'Place Order & Pay 50% Now' : 'Pay in Full Now'}
+                                                {isCOD
+                                                    ? Number(downpaymentPercent) >= 100
+                                                        ? 'Pay in Full Now'
+                                                        : `Place Order & Pay ${Number(downpaymentPercent) || 50}% Now`
+                                                    : 'Pay in Full Now'}
                                             </>
                                         )}
                                     </button>
@@ -416,7 +539,7 @@ export default function Checkout({
                                                     Qty {item.quantity}
                                                 </p>
                                                 <p className="text-sm font-semibold text-gray-900 mt-0.5">
-                                                    ₱{(getUnitPrice(item) * item.quantity).toLocaleString(undefined, { minimumFractionDigits: 2 })}
+                                                    {formatPrice(getUnitPrice(item) * item.quantity)}
                                                 </p>
                                             </div>
                                         </div>
@@ -428,18 +551,18 @@ export default function Checkout({
                                         <span className="flex items-center gap-1">
                                             <WrenchIcon className="h-3.5 w-3.5" /> Wood subtotal
                                         </span>
-                                        <span>₱{computedWoodSubtotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                                        <span>{formatPrice(computedWoodSubtotal)}</span>
                                     </div>
                                     <div className="flex justify-between text-gray-600">
                                         <span className="flex items-center gap-1">
                                             <WrenchIcon className="h-3.5 w-3.5" /> Labor subtotal
                                         </span>
-                                        <span>₱{computedLaborSubtotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                                        <span>{formatPrice(computedLaborSubtotal)}</span>
                                     </div>
                                     {customizationSurcharge > 0 && (
                                         <div className="flex justify-between text-gray-600">
                                             <span>Customization</span>
-                                            <span>₱{customizationSurcharge.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                                            <span>{formatPrice(customizationSurcharge)}</span>
                                         </div>
                                     )}
 
@@ -463,30 +586,46 @@ export default function Checkout({
                                                 ? <span className="text-gray-400">—</span>
                                                 : deliveryFee === 0
                                                     ? <span className="text-emerald-600 font-medium">Free</span>
-                                                    : `₱${deliveryFee.toLocaleString(undefined, { minimumFractionDigits: 2 })}`}
+                                                    : formatPrice(deliveryFee)}
                                         </span>
                                     </div>
 
                                     <div className="border-t border-gray-200 pt-2 mt-2 flex justify-between text-base font-bold text-gray-900">
                                         <span>Total</span>
-                                        <span>₱{grandTotal.toLocaleString(undefined, { minimumFractionDigits: 2 })}</span>
+                                        <span>{formatPrice(grandTotal)}</span>
                                     </div>
 
                                     {isCOD && (
-                                        <div className="bg-amber-50 border border-amber-200 rounded-lg p-2.5 mt-2">
-                                            <p className="text-xs font-medium text-amber-800">
-                                                Down payment (50%) due now:
-                                            </p>
-                                            <p className="text-sm font-bold text-amber-900 mt-0.5">
-                                                ₱{downPayment.toLocaleString(undefined, { minimumFractionDigits: 2 })}
-                                            </p>
-                                            <p className="text-[11px] text-amber-700 mt-1">
-                                                Remaining ₱{(grandTotal - downPayment).toLocaleString(undefined, { minimumFractionDigits: 2 })} payable via{' '}
-                                                <strong>
-                                                    {data.remaining_balance_method === 'gcash' ? 'GCash' : 'Cash on Delivery'}
-                                                </strong>{' '}
-                                                on delivery.
-                                            </p>
+                                        <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 mt-2 space-y-1.5">
+                                            <div className="flex justify-between items-baseline">
+                                                <span className="text-xs font-semibold text-amber-800">
+                                                    {Number(downpaymentPercent) >= 100
+                                                        ? 'Full payment (100%) — due now'
+                                                        : `Down payment (${Number(downpaymentPercent) || 50}%) — due now`}
+                                                </span>
+                                                <span className="text-sm font-bold text-amber-900 tabular-nums">
+                                                    {formatPrice(downPayment)}
+                                                </span>
+                                            </div>
+
+                                            {remainingBalance > 0 ? (
+                                                <div className="flex justify-between items-baseline pt-1.5 border-t border-amber-200">
+                                                    <span className="text-[11px] text-amber-700">
+                                                        Remaining balance — payable via{' '}
+                                                        <strong>
+                                                            {data.remaining_balance_method === 'gcash' ? 'GCash' : 'Cash on Delivery'}
+                                                        </strong>{' '}
+                                                        on delivery
+                                                    </span>
+                                                    <span className="text-xs font-medium text-amber-700 tabular-nums">
+                                                        {formatPrice(remainingBalance)}
+                                                    </span>
+                                                </div>
+                                            ) : (
+                                                <p className="text-[11px] text-emerald-700 pt-1.5 border-t border-amber-200">
+                                                    No remaining balance — fully paid.
+                                                </p>
+                                            )}
                                         </div>
                                     )}
 

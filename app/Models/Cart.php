@@ -10,22 +10,35 @@ class Cart extends Model
     'user_id',
     'session_id',
     'product_id',
-    'kiosk_id',           // ← NEW
-      'variant_id',           // ← NEW
+    'kiosk_id',
+    'variant_id',
     'quantity',
     'customization_data',
     'customization_surcharge',
-    'customization_breakdown',   // ✅ add this
+    'customization_breakdown',
+    'preview_image_path',
+    'customization_status',   // ← ADD
+    'reviewed_at',            // ← ADD
+    'reviewed_by',            // ← ADD
+    'rejection_reason',       // ← ADD
+    'approved_snapshot',      // ← ADD
 ];
 
-
-
-  protected $casts = [
+protected $casts = [
     'customization_data'      => 'array',
-    'customization_breakdown' => 'array',   // ← must be present
+    'customization_breakdown' => 'array',
     'customization_surcharge' => 'decimal:2',
     'quantity'                => 'integer',
+    'approved_snapshot'       => 'array',     // ← ADD
+    'reviewed_at'             => 'datetime',  // ← ADD
 ];
+
+public function reviewedBy()
+{
+    return $this->belongsTo(\App\Models\User::class, 'reviewed_by');
+}
+
+
 
     public function user()
     {

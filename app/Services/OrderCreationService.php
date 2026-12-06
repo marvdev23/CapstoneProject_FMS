@@ -38,7 +38,7 @@ class OrderCreationService
                 $surcharge = (float) ($c->customization_surcharge ?? 0);
                 $subtotal += ($base + $labor) * $c->quantity + $surcharge;
             }
-            
+
             $deliveryFee = (float) ($meta['delivery_fee'] ?? 0);
             $total = round($subtotal + $deliveryFee, 2);
 
@@ -59,6 +59,12 @@ class OrderCreationService
                 'notes'            => $meta['notes'] ?? null,
                 'latitude'         => $meta['latitude'] ?? null,
                 'longitude'        => $meta['longitude'] ?? null,
+
+                // ── ADDED: downpayment split fields ──
+                'downpayment_percent'    => $meta['downpayment_percent'] ?? null,
+                'downpayment_amount'     => $meta['downpayment_amount'] ?? null,
+                'remaining_amount'       => $meta['remaining_amount'] ?? null,
+                'balance_payment_method' => $meta['balance_payment_method'] ?? null,
             ]);
 
             // 3. Create Order Items

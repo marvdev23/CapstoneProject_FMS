@@ -1,6 +1,6 @@
 import AdminLayout from '@/Layouts/AdminLayout';
 import { Head, Link, useForm, router, usePage } from '@inertiajs/react';
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef } from 'react';
 import { Transition } from '@headlessui/react';
 import {
     ShoppingBagIcon,
@@ -26,10 +26,11 @@ import {
     CameraIcon,
     BanknotesIcon,
     PhoneIcon,
+    MagnifyingGlassPlusIcon,
 } from '@heroicons/react/24/outline';
 import { CheckCircleIcon as SolidCheckCircle } from '@heroicons/react/24/solid';
-
-const formatPrice = (value) => `₱${Number(value || 0).toFixed(2)}`;
+import { formatPrice } from '@/Utils/formatPrice';
+import FurniturePreview from '@/Components/FurniturePreview';
 
 const STAGE_ICONS = {
     carpentry:    TruckIcon,
@@ -45,14 +46,31 @@ export default function Show({ order, productionStages = [] }) {
         status: order.status,
     });
 
+    /* ── Payment breakdown (derived server-side, but computed here too as fallback) ── */
+    const pb              = order.payment_breakdown || {};
+    const isKiosk         = order.source === 'kiosk';
+    const isSplitPayment  = pb.is_split_payment ?? (Number(order.downpayment_percent ?? 100) < 100);
+    const dpPercent       = Number(pb.downpayment_percent ?? order.downpayment_percent ?? 100);
+    const dpAmount        = Number(pb.downpayment_amount ?? order.downpayment_amount ?? 0);
+    const remainingAmt    = Number(pb.remaining_amount ?? order.remaining_amount ?? 0);
+    const balanceMethod   = pb.balance_payment_method ?? order.balance_payment_method ?? null;
+    const totalPaid       = Number(pb.total_paid ?? 0);
+    const amountDueNow    = Number(pb.amount_due_at_cashier ?? (
+        order.payment_status === 'pending'
+            ? (isSplitPayment ? dpAmount : Number(order.total))
+            : 0
+    ));
+    const isFullyPaid     = pb.fully_paid ?? (order.payment_status === 'paid');
+
     /* ── Cash confirmation form (kiosk orders only) ── */
     const cashForm = useForm({ amount_received: '' });
 
     const changeDue = useMemo(() => {
         const amt = parseFloat(cashForm.data.amount_received);
-        if (isNaN(amt) || amt < Number(order.total)) return null;
-        return amt - Number(order.total);
-    }, [cashForm.data.amount_received, order.total]);
+        const due = Number(amountDueNow);
+        if (isNaN(amt) || amt < due) return null;
+        return amt - due;
+    }, [cashForm.data.amount_received, amountDueNow]);
 
     const handleConfirmCash = (e) => {
         e.preventDefault();
@@ -132,8 +150,8 @@ export default function Show({ order, productionStages = [] }) {
     const orderTotal  = Number(order.total || 0);
 
     const paidPayments = (order.payments || []).filter((p) => p.status === 'paid');
-    const totalPaid = paidPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
-    const remainingBalance = Math.max(0, orderTotal - totalPaid);
+    const totalPaidFromPayments = paidPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0);
+    const remainingBalance = Math.max(0, orderTotal - totalPaidFromPayments);
 
     const tierLabel  = order.delivery?.tier?.label ?? order.delivery_zone ?? null;
     const distanceKm = order.delivery?.distance_km != null
@@ -141,7 +159,6 @@ export default function Show({ order, productionStages = [] }) {
         : null;
 
     /* ── Flags for source + cash confirmation ── */
-    const isKiosk = order.source === 'kiosk';
     const needsCashConfirmation = isKiosk && order.payment_status === 'pending';
 
     return (
@@ -150,7 +167,7 @@ export default function Show({ order, productionStages = [] }) {
             <div className="py-6">
                 <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
 
-                    {/* ── Flash banner (success + change_due) ── */}
+                    {/* ── Flash banner ── */}
                     {flash?.success && (
                         <div className="mb-4 bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between flex-wrap gap-2">
                             <span className="flex items-center gap-2 text-sm text-emerald-800 font-medium">
@@ -183,6 +200,11 @@ export default function Show({ order, productionStages = [] }) {
                                             Web
                                         </span>
                                     )}
+                                    {isKiosk && isSplitPayment && (
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide bg-blue-100 text-blue-800 ring-1 ring-blue-200">
+                                            {dpPercent}% / {100 - dpPercent}% Split
+                                        </span>
+                                    )}
                                 </div>
                                 <p className="text-sm text-stone-500 mt-1">
                                     Placed on {new Date(order.created_at).toLocaleDateString()} at{' '}
@@ -205,21 +227,59 @@ export default function Show({ order, productionStages = [] }) {
                             </div>
                         </div>
 
-                        {/* ── Confirm Cash Payment (kiosk + pending only) ── */}
+                        {/* ═══════════════════════════════════════════════════════
+                         *  CONFIRM CASH PAYMENT — supports split downpayment
+                         * ═══════════════════════════════════════════════════════ */}
                         {needsCashConfirmation && (
                             <div className="p-4 sm:p-6 border-b border-stone-200/60 bg-amber-50/50">
-                                <div className="flex items-center gap-2 mb-4">
+                                <div className="flex items-center gap-2 mb-4 flex-wrap">
                                     <BanknotesIcon className="h-5 w-5 text-amber-700" />
                                     <h2 className="text-base font-semibold text-stone-900">Confirm Cash Payment</h2>
                                     <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide bg-amber-200 text-amber-900">
                                         Awaiting Cashier
                                     </span>
+                                    {isSplitPayment && (
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wide bg-blue-100 text-blue-800">
+                                            Split Payment
+                                        </span>
+                                    )}
                                 </div>
 
                                 <form onSubmit={handleConfirmCash} className="bg-white rounded-lg border border-amber-200 p-4 max-w-2xl">
-                                    <div className="flex items-baseline justify-between mb-4 pb-3 border-b border-stone-100">
-                                        <span className="text-sm font-medium text-stone-600">Order Total</span>
-                                        <span className="text-lg font-bold text-stone-900">{formatPrice(order.total)}</span>
+
+                                    {/* Breakdown — what the cashier collects NOW */}
+                                    <div className="space-y-1.5 mb-4 pb-3 border-b border-stone-100">
+                                        <div className="flex items-baseline justify-between">
+                                            <span className="text-sm text-stone-600">Order Total</span>
+                                            <span className="text-sm font-semibold text-stone-900">{formatPrice(orderTotal)}</span>
+                                        </div>
+
+                                        {isSplitPayment ? (
+                                            <>
+                                                <div className="flex items-baseline justify-between">
+                                                    <span className="text-sm font-semibold text-stone-900">
+                                                        Amount Due Now ({dpPercent}% downpayment)
+                                                    </span>
+                                                    <span className="text-lg font-bold text-emerald-700">
+                                                        {formatPrice(amountDueNow)}
+                                                    </span>
+                                                </div>
+                                                <div className="flex items-baseline justify-between">
+                                                    <span className="text-xs text-stone-600">
+                                                        Remaining balance ({100 - dpPercent}%) — payable via{' '}
+                                                        {balanceMethod === 'gcash' ? 'GCash' : 'Cash on Delivery'} on delivery
+                                                    </span>
+                                                    <span className="text-sm font-semibold text-amber-700">
+                                                        {formatPrice(remainingAmt)}
+                                                    </span>
+                                                </div>
+                                            </>
+                                        ) : (
+                                            <div className="flex items-baseline justify-between">
+                                                <span className="text-sm font-semibold text-stone-900">Amount Due Now</span>
+                                                <span className="text-lg font-bold text-emerald-700">{formatPrice(amountDueNow)}</span>
+                                            </div>
+                                        )}
                                     </div>
 
                                     <label htmlFor="amount_received" className="block text-sm font-medium text-stone-700 mb-1.5">
@@ -242,16 +302,23 @@ export default function Show({ order, productionStages = [] }) {
                                                 />
                                             </div>
 
-                                            {changeDue !== null && (
-                                                <p className="mt-2 text-sm font-medium text-emerald-700">
-                                                    Change due: <span className="font-bold">{formatPrice(changeDue)}</span>
-                                                </p>
-                                            )}
-                                            {cashForm.data.amount_received !== '' && changeDue === null && parseFloat(cashForm.data.amount_received) > 0 && (
-                                                <p className="mt-2 text-sm font-medium text-rose-600">
-                                                    Amount is less than the order total.
-                                                </p>
-                                            )}
+                                            {(() => {
+                                                const entered = parseFloat(cashForm.data.amount_received);
+                                                if (isNaN(entered) || entered <= 0) return null;
+                                                const diff = entered - amountDueNow;
+                                                if (diff >= 0) {
+                                                    return (
+                                                        <p className="mt-2 text-sm font-medium text-emerald-700">
+                                                            Change due: <span className="font-bold">{formatPrice(diff)}</span>
+                                                        </p>
+                                                    );
+                                                }
+                                                return (
+                                                    <p className="mt-2 text-sm font-medium text-rose-600">
+                                                        Short by <span className="font-bold">{formatPrice(Math.abs(diff))}</span> — amount is less than the downpayment due.
+                                                    </p>
+                                                );
+                                            })()}
                                             {cashForm.errors.amount_received && (
                                                 <p className="mt-2 text-sm font-medium text-rose-600">
                                                     {cashForm.errors.amount_received}
@@ -261,15 +328,26 @@ export default function Show({ order, productionStages = [] }) {
 
                                         <button
                                             type="submit"
-                                            disabled={cashForm.processing || changeDue === null}
+                                            disabled={cashForm.processing || (() => {
+                                                const entered = parseFloat(cashForm.data.amount_received);
+                                                return isNaN(entered) || entered < amountDueNow;
+                                            })()}
                                             className="px-5 py-2.5 bg-emerald-600 text-white text-sm font-semibold rounded-lg hover:bg-emerald-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors whitespace-nowrap"
                                         >
-                                            {cashForm.processing ? 'Confirming…' : 'Confirm Payment'}
+                                            {cashForm.processing
+                                                ? 'Confirming…'
+                                                : isSplitPayment
+                                                    ? `Confirm ₱${amountDueNow.toLocaleString()} Downpayment`
+                                                    : 'Confirm Payment'
+                                            }
                                         </button>
                                     </div>
 
                                     <p className="mt-3 text-xs text-stone-500">
-                                        Enter the exact cash amount received from the customer. Change will be shown above and recorded after confirmation.
+                                        {isSplitPayment
+                                            ? `Collect only the ${dpPercent}% downpayment (${formatPrice(amountDueNow)}) from the customer. The remaining ${100 - dpPercent}% (${formatPrice(remainingAmt)}) is collected on delivery.`
+                                            : 'Enter the exact cash amount received from the customer. Change will be shown above and recorded after confirmation.'
+                                        }
                                     </p>
                                 </form>
                             </div>
@@ -390,18 +468,102 @@ export default function Show({ order, productionStages = [] }) {
                                 )}
                             </div>
 
-                            <div className="space-y-1">
+                            {/* ── PAYMENT COLUMN — full breakdown ── */}
+                            <div className="space-y-1.5">
                                 <h2 className="text-base font-semibold text-stone-900 flex items-center gap-2">
                                     <CurrencyDollarIcon className="h-4 w-4 text-stone-400" /> Payment
                                 </h2>
-                                <p className="text-sm text-stone-700">
-                                    Status: <span className="font-medium">{order.payment_status}</span>
-                                </p>
+
+                                <div className="flex items-center gap-2 flex-wrap">
+                                    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold capitalize ${
+                                        order.payment_status === 'paid'           ? 'bg-emerald-100 text-emerald-800' :
+                                        order.payment_status === 'partially_paid' ? 'bg-amber-100 text-amber-800' :
+                                        order.payment_status === 'pending'        ? 'bg-stone-100 text-stone-700' :
+                                                                                    'bg-stone-100 text-stone-700'
+                                    }`}>
+                                        {order.payment_status.replace('_', ' ')}
+                                    </span>
+                                    {isSplitPayment && (
+                                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-blue-50 text-blue-800 ring-1 ring-blue-200">
+                                            {dpPercent}% / {100 - dpPercent}% split
+                                        </span>
+                                    )}
+                                </div>
+
+                                {/* Payment breakdown — always shown for kiosk orders */}
+                                {isKiosk && (
+                                    <div className="mt-2 bg-white rounded-lg border border-stone-200 p-3 space-y-1.5">
+                                        <div className="flex justify-between text-xs">
+                                            <span className="text-stone-600">Order total</span>
+                                            <span className="font-semibold text-stone-900">{formatPrice(orderTotal)}</span>
+                                        </div>
+
+                                        {isSplitPayment ? (
+                                            <>
+                                                <div className="flex justify-between text-xs">
+                                                    <span className="text-stone-600">
+                                                        Downpayment ({dpPercent}%)
+                                                    </span>
+                                                    <span className="font-semibold text-emerald-700">{formatPrice(dpAmount)}</span>
+                                                </div>
+                                                <div className="flex justify-between text-xs">
+                                                    <span className="text-stone-600">
+                                                        Remaining ({100 - dpPercent}%)
+                                                    </span>
+                                                    <span className="font-semibold text-amber-700">{formatPrice(remainingAmt)}</span>
+                                                </div>
+                                                {balanceMethod && (
+                                                    <div className="flex justify-between text-xs">
+                                                        <span className="text-stone-600">Balance via</span>
+                                                        <span className="font-medium text-stone-800">
+                                                            {balanceMethod === 'gcash' ? 'GCash' : 'Cash on Delivery'}
+                                                        </span>
+                                                    </div>
+                                                )}
+                                            </>
+                                        ) : (
+                                            <div className="flex justify-between text-xs">
+                                                <span className="text-stone-600">Downpayment</span>
+                                                <span className="font-semibold text-emerald-700">100% (full)</span>
+                                            </div>
+                                        )}
+
+                                        <div className="flex justify-between text-xs pt-1.5 border-t border-stone-100">
+                                            <span className="text-stone-600">Paid so far</span>
+                                            <span className="font-semibold text-emerald-700">− {formatPrice(totalPaidFromPayments)}</span>
+                                        </div>
+
+                                        {isSplitPayment && order.payment_status === 'partially_paid' && (
+                                            <div className="flex justify-between text-xs pt-1.5 border-t border-stone-100">
+                                                <span className="text-stone-600 font-semibold">Still owed</span>
+                                                <span className="font-bold text-amber-700">
+                                                    {formatPrice(Math.max(0, orderTotal - totalPaidFromPayments))}
+                                                </span>
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+
+                                {/* Payment records */}
                                 {(order.payments || []).map((p) => (
-                                    <div key={p.id} className="text-sm text-stone-600 border-t border-stone-50 pt-1 mt-1">
-                                        <span>{p.type === 'down_payment' ? 'Down Payment' : 'Full Payment'} – {p.method}</span>
-                                        <span className="ml-2 font-medium">{formatPrice(p.amount)}</span>
-                                        <span className="ml-2 capitalize text-xs text-stone-400">{p.status}</span>
+                                    <div key={p.id} className="text-xs text-stone-600 border-t border-stone-100 pt-1.5 mt-1.5 flex items-center justify-between gap-2">
+                                        <span>
+                                            <span className="font-semibold">
+                                                {p.type === 'down_payment' ? 'Down Payment' : 'Full Payment'}
+                                            </span>
+                                            {' · '}
+                                            <span className="capitalize">{p.method}</span>
+                                        </span>
+                                        <span className="flex items-center gap-2">
+                                            <span className="font-semibold text-stone-900">{formatPrice(p.amount)}</span>
+                                            <span className={`text-[10px] font-bold uppercase px-1.5 py-0.5 rounded ${
+                                                p.status === 'paid'    ? 'bg-emerald-100 text-emerald-700' :
+                                                p.status === 'pending' ? 'bg-amber-100 text-amber-700' :
+                                                                         'bg-stone-100 text-stone-600'
+                                            }`}>
+                                                {p.status}
+                                            </span>
+                                        </span>
                                     </div>
                                 ))}
                             </div>
@@ -501,7 +663,7 @@ export default function Show({ order, productionStages = [] }) {
                             </div>
                         )}
 
-                        {/* Items — rich cards */}
+                        {/* Items */}
                         <div className="p-4 sm:p-6 border-t border-stone-200/60">
                             <h2 className="text-base font-semibold text-stone-900 mb-3 flex items-center gap-2">
                                 <ShoppingBagIcon className="h-4 w-4 text-stone-400" /> Items ({order.items.length})
@@ -513,12 +675,54 @@ export default function Show({ order, productionStages = [] }) {
                             </div>
                         </div>
 
-                        {/* ── Order Summary ── */}
+                        {/* ═══════════════════════════════════════════════════════
+                         *  ORDER SUMMARY — with Kiosk payment breakdown card
+                         * ═══════════════════════════════════════════════════════ */}
                         <div className="p-4 sm:p-6 border-t border-stone-200/60">
                             <h2 className="text-base font-semibold text-stone-900 mb-4 flex items-center gap-2">
                                 <CurrencyDollarIcon className="h-4 w-4 text-stone-400" />
                                 Order Summary
                             </h2>
+
+                            {/* Kiosk Payment Summary — 3-column mini-card */}
+                            {isKiosk && (
+                                <div className="max-w-md mb-4 rounded-lg border border-blue-200 bg-blue-50/50 p-4">
+                                    <div className="flex items-center gap-2 mb-3">
+                                        <BanknotesIcon className="h-4 w-4 text-blue-700" />
+                                        <h3 className="text-sm font-bold text-stone-900">Kiosk Payment Summary</h3>
+                                    </div>
+                                    <div className="grid grid-cols-3 gap-3 text-center">
+                                        <div>
+                                            <p className="text-[10px] uppercase tracking-wider font-bold text-stone-500 mb-1">Due Now</p>
+                                            <p className={`text-lg font-bold ${
+                                                order.payment_status === 'pending' ? 'text-emerald-700' : 'text-stone-400'
+                                            }`}>
+                                                {order.payment_status === 'pending' ? formatPrice(amountDueNow) : '—'}
+                                            </p>
+                                        </div>
+                                        <div>
+                                            <p className="text-[10px] uppercase tracking-wider font-bold text-stone-500 mb-1">Paid</p>
+                                            <p className="text-lg font-bold text-emerald-700">{formatPrice(totalPaidFromPayments)}</p>
+                                        </div>
+                                        <div>
+                                            <p className="text-[10px] uppercase tracking-wider font-bold text-stone-500 mb-1">Remaining</p>
+                                            <p className={`text-lg font-bold ${
+                                                isFullyPaid ? 'text-emerald-700' : 'text-amber-700'
+                                            }`}>
+                                                {isFullyPaid ? '✓ Paid' : formatPrice(Math.max(0, orderTotal - totalPaidFromPayments))}
+                                            </p>
+                                        </div>
+                                    </div>
+                                    {isSplitPayment && balanceMethod && (
+                                        <p className="mt-3 pt-2 border-t border-blue-200 text-[11px] text-stone-600 text-center">
+                                            Remaining balance ({100 - dpPercent}%) to be collected via{' '}
+                                            <strong className="text-stone-900">
+                                                {balanceMethod === 'gcash' ? 'GCash' : 'Cash on Delivery'}
+                                            </strong>
+                                        </p>
+                                    )}
+                                </div>
+                            )}
 
                             <div className="max-w-md ml-auto">
                                 <div className="border border-stone-200 rounded-lg overflow-hidden">
@@ -572,7 +776,7 @@ export default function Show({ order, productionStages = [] }) {
 
                                         <div className="flex justify-between px-4 py-2.5">
                                             <span className="text-stone-600">Amount Paid</span>
-                                            <span className="text-emerald-700 font-semibold">− {formatPrice(totalPaid)}</span>
+                                            <span className="text-emerald-700 font-semibold">− {formatPrice(totalPaidFromPayments)}</span>
                                         </div>
 
                                         <div className={`flex justify-between px-4 py-3 ${remainingBalance > 0 ? 'bg-amber-50' : 'bg-emerald-50'}`}>
@@ -662,8 +866,8 @@ export default function Show({ order, productionStages = [] }) {
                                                     </div>
 
                                                     <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-semibold uppercase tracking-wide ${statusClass}`}>
-    {displayStatus.replace('_', ' ')}
-</span>
+                                                        {displayStatus.replace('_', ' ')}
+                                                    </span>
                                                 </div>
                                             </div>
                                         </div>
@@ -818,22 +1022,42 @@ export default function Show({ order, productionStages = [] }) {
 }
 
 /* ══════════════════════════════════════════════════════════════
- *  ORDER ITEM CARD — unchanged from your original
+ *  ORDER ITEM CARD
  * ══════════════════════════════════════════════════════════════ */
 function OrderItemCard({ item }) {
-    const [expanded, setExpanded] = useState(false);
+    const [expanded, setExpanded]     = useState(false);
+    const [lightboxSrc, setLightbox]  = useState(null);
+    const previewRef                  = useRef(null);
 
     const heroImage = item.display_image_path ? `/storage/${item.display_image_path}` : null;
     const surcharge = Number(item.customization_surcharge_total ?? item.customization_surcharge ?? 0);
     const unitPrice = Number(item.unit_price_with_labor ?? item.price ?? 0);
     const lineTotal = Number(item.line_total ?? (unitPrice * item.quantity + surcharge));
 
-    const parts = item.parts_breakdown || [];
+    const parts           = item.parts_breakdown || [];
     const customizedCount = Number(item.customized_parts_count ?? 0);
-    const finishSurcharge  = Number(item.finish_surcharge ?? 0);
-    const designSurcharge  = Number(item.design_surcharge ?? 0);
+    const finishSurcharge = Number(item.finish_surcharge ?? 0);
+    const designSurcharge = Number(item.design_surcharge ?? 0);
     const materialCostDiff = Number(item.material_cost_diff ?? 0);
-    const finishOption     = item.finish_option_resolved || (item.finish_option ?? 'ordinary');
+    const finishOption    = item.finish_option_resolved || (item.finish_option ?? 'ordinary');
+
+    const layerCount = (item.design_layers || []).length;
+
+    /* ── Enlarge the composite ── */
+    const handlePreviewClick = () => {
+        const canvas = previewRef.current;
+        if (canvas && canvas.tagName === 'CANVAS') {
+            try {
+                setLightbox(canvas.toDataURL('image/png'));
+                return;
+            } catch (e) {
+                // CORS / tainted-canvas fallback
+            }
+        }
+        if (item.composite_fallback_url) {
+            setLightbox(item.composite_fallback_url);
+        }
+    };
 
     return (
         <div className="bg-white rounded-xl border border-stone-200 overflow-hidden">
@@ -908,18 +1132,55 @@ function OrderItemCard({ item }) {
             {expanded && (
                 <div className="px-4 pb-4 bg-stone-50/40">
                     <div className="bg-white rounded-2xl border border-stone-200 overflow-hidden shadow-sm">
-                        <div className="flex flex-col sm:flex-row gap-5 p-5 bg-gradient-to-br from-amber-50/40 via-stone-50/30 to-white border-b border-stone-100">
-                            <div className="h-36 w-36 sm:h-44 sm:w-44 rounded-xl overflow-hidden border-2 border-stone-200 bg-stone-100 shrink-0 shadow-md self-center sm:self-start">
-                                {heroImage ? (
-                                    <img src={heroImage} alt={item.product?.name} className="w-full h-full object-cover" />
-                                ) : (
-                                    <div className="w-full h-full flex items-center justify-center text-stone-300">
-                                        <CubeIcon className="h-10 w-10" />
-                                    </div>
-                                )}
+
+                        {/* ── Composite preview + metadata ── */}
+                        <div className="grid grid-cols-1 md:grid-cols-5 gap-5 p-5 bg-gradient-to-br from-amber-50/40 via-stone-50/30 to-white border-b border-stone-100">
+
+                            {/* Left: live composite preview */}
+                            <div className="md:col-span-3">
+                                <div className="flex items-center gap-2 mb-2">
+                                    <SparklesIcon className="h-3.5 w-3.5 text-[#6F4E37]" />
+                                    <p className="text-[10px] uppercase tracking-wider font-bold text-stone-600">
+                                        Final Composite Preview
+                                    </p>
+                                </div>
+
+                                <button
+                                    type="button"
+                                    onClick={handlePreviewClick}
+                                    className="w-full aspect-[4/3] rounded-xl overflow-hidden border-2 border-stone-200 bg-[repeating-conic-gradient(#f5f5f4_0%_25%,white_0%_50%)] bg-[length:16px_16px] shadow-md relative group cursor-zoom-in"
+                                    title="Click to enlarge"
+                                >
+                                    <FurniturePreview
+                                        canvasRef={previewRef}
+                                        baseImageUrl={item.base_image_url}
+                                        layers={item.design_layers || []}
+                                        fallbackUrl={item.composite_fallback_url}
+                                        canvasWidth={item.canvas_width  || 1200}
+                                        canvasHeight={item.canvas_height || 900}
+                                        alt={item.product?.name}
+                                        className="w-full h-full"
+                                    />
+                                    <span className="absolute inset-0 bg-black/0 group-hover:bg-black/25 transition-colors flex items-center justify-center pointer-events-none">
+                                        <span className="opacity-0 group-hover:opacity-100 transition-opacity text-white text-xs font-semibold bg-black/60 px-3 py-1.5 rounded-full inline-flex items-center gap-1.5">
+                                            <MagnifyingGlassPlusIcon className="h-3.5 w-3.5" />
+                                            Click to enlarge
+                                        </span>
+                                    </span>
+                                </button>
+
+                                <p className="text-[10px] text-stone-500 mt-1.5 italic text-center">
+                                    {layerCount > 0
+                                        ? `Rendered from the wood-type base + ${layerCount} selected design layer${layerCount === 1 ? '' : 's'}`
+                                        : item.base_image_url
+                                            ? 'Base wood-type image — no design layers selected'
+                                            : 'No base image for this wood type — showing the marketing photo'
+                                    }
+                                </p>
                             </div>
 
-                            <div className="flex-1 min-w-0 space-y-3">
+                            {/* Right: metadata */}
+                            <div className="md:col-span-2 space-y-3">
                                 <div>
                                     <p className="text-[10px] uppercase tracking-wider font-bold text-stone-500 mb-0.5">
                                         Wood Type
@@ -939,7 +1200,7 @@ function OrderItemCard({ item }) {
                                         </span>
                                         {finishSurcharge > 0 && (
                                             <span className="text-[10px] font-bold text-amber-700 bg-amber-100 px-2 py-0.5 rounded-full">
-                                                +₱{finishSurcharge.toFixed(2)}
+                                                +{formatPrice(finishSurcharge)}
                                             </span>
                                         )}
                                         {finishOption === 'ordinary' && (
@@ -962,10 +1223,16 @@ function OrderItemCard({ item }) {
                                             <CubeIcon className="h-3 w-3" /> {parts.length} part{parts.length === 1 ? '' : 's'}
                                         </span>
                                     )}
+                                    {layerCount > 0 && (
+                                        <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[#6F4E37] bg-[#6F4E37]/5 ring-1 ring-[#6F4E37]/20 px-2 py-1 rounded-full">
+                                            <PaintBrushIcon className="h-3 w-3" /> {layerCount} design layer{layerCount === 1 ? '' : 's'}
+                                        </span>
+                                    )}
                                 </div>
                             </div>
                         </div>
 
+                        {/* ── Parts breakdown ── */}
                         {parts.length > 0 ? (
                             <div className="p-5 border-b border-stone-100">
                                 <div className="flex items-center gap-2 mb-4">
@@ -988,6 +1255,7 @@ function OrderItemCard({ item }) {
                             </div>
                         )}
 
+                        {/* ── Price breakdown ── */}
                         <div className="p-5 bg-gradient-to-br from-stone-50/50 to-white">
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
                                 <div>
@@ -1001,25 +1269,25 @@ function OrderItemCard({ item }) {
                                         {materialCostDiff > 0 && (
                                             <div className="flex justify-between">
                                                 <span className="text-stone-600">Material cost (custom − standard)</span>
-                                                <span className="font-semibold text-stone-900">+₱{materialCostDiff.toFixed(2)}</span>
+                                                <span className="font-semibold text-stone-900">+{formatPrice(materialCostDiff)}</span>
                                             </div>
                                         )}
                                         {finishSurcharge > 0 && (
                                             <div className="flex justify-between">
                                                 <span className="text-stone-600">Standard finish</span>
-                                                <span className="font-semibold text-stone-900">+₱{finishSurcharge.toFixed(2)}</span>
+                                                <span className="font-semibold text-stone-900">+{formatPrice(finishSurcharge)}</span>
                                             </div>
                                         )}
                                         {designSurcharge > 0 && (
                                             <div className="flex justify-between">
                                                 <span className="text-stone-600">Premium designs</span>
-                                                <span className="font-semibold text-stone-900">+₱{designSurcharge.toFixed(2)}</span>
+                                                <span className="font-semibold text-stone-900">+{formatPrice(designSurcharge)}</span>
                                             </div>
                                         )}
                                         {surcharge === 0 && (
                                             <div className="flex justify-between text-stone-400">
                                                 <span>No customization surcharge</span>
-                                                <span>₱0.00</span>
+                                                <span>{formatPrice(0)}</span>
                                             </div>
                                         )}
                                         <div className="flex justify-between pt-2 mt-2 border-t border-stone-200">
@@ -1062,12 +1330,34 @@ function OrderItemCard({ item }) {
                     </div>
                 </div>
             )}
+
+            {/* ── Composite lightbox ── */}
+            {lightboxSrc && (
+                <div
+                    className="fixed inset-0 z-[100] bg-black/85 flex items-center justify-center p-6"
+                    onClick={() => setLightbox(null)}
+                >
+                    <img
+                        src={lightboxSrc}
+                        alt={item.product?.name}
+                        className="max-w-full max-h-full object-contain rounded-lg shadow-2xl"
+                        onClick={(e) => e.stopPropagation()}
+                    />
+                    <button
+                        onClick={() => setLightbox(null)}
+                        className="absolute top-4 right-4 p-2 rounded-full bg-white/10 hover:bg-white/20 text-white transition-colors"
+                        aria-label="Close"
+                    >
+                        <XCircleIcon className="h-6 w-6" />
+                    </button>
+                </div>
+            )}
         </div>
     );
 }
 
 /* ══════════════════════════════════════════════════════════════
- *  PART DETAIL CARD — unchanged from your original
+ *  PART DETAIL CARD
  * ══════════════════════════════════════════════════════════════ */
 function PartDetailCard({ part }) {
     const refImage = part.reference_image;
@@ -1130,7 +1420,7 @@ function PartDetailCard({ part }) {
                                 </p>
                                 {part.design_cost > 0 ? (
                                     <span className="text-[10px] font-bold text-emerald-600 shrink-0">
-                                        +₱{part.design_cost.toFixed(2)}
+                                        +{formatPrice(part.design_cost)}
                                     </span>
                                 ) : (
                                     <span className="text-[10px] text-stone-400 shrink-0">Included</span>
@@ -1168,7 +1458,7 @@ function PartDetailCard({ part }) {
                             </div>
                             {part.dimension_cost > 0 && (
                                 <p className="text-[10px] font-bold text-emerald-600 mt-1.5">
-                                    +₱{part.dimension_cost.toFixed(2)} size adjustment
+                                    +{formatPrice(part.dimension_cost)} size adjustment
                                 </p>
                             )}
                         </div>

@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Admin;
 use App\Models\Payment;
 use Illuminate\Support\Facades\DB;
 use App\Http\Controllers\Controller;
+use App\Services\NotificationService;
 use App\Models\Order;
 use App\Models\OrderItem;
 use Inertia\Inertia;
@@ -22,21 +23,22 @@ class OrderController extends Controller
         return Inertia::render('Admin/Orders/Index', ['orders' => $orders]);
     }
 
- public function show(Order $order)
+   public function show(Order $order)
 {
     $order->load([
         'user',
         'items.product.images',
         'items.product.parts.designs',
         'items.product.finishMaterial',
-        'items.product.assignedEmployee',   // ← NEW: product's default employee
+        'items.product.assignedEmployee',
         'items.variant.images',
-        'items.assignedEmployee',           // item-level snapshot (already there)
+        'items.assignedEmployee',
         'payments',
-        'delivery.tier',                    // ← NEW: for tier label
+        'delivery.tier',
     ]);
 
     foreach ($order->items as $item) {
+
         // ── Hero image ──
         $item->display_image_path =
             $item->variant?->images->firstWhere('is_primary', true)?->path
@@ -55,33 +57,23 @@ class OrderController extends Controller
         }
         $item->finish_option_resolved = $finishOption;
 
-        // ── Labor breakdown (NEW) ──
-        // Decompose the snapshot in order-item.labor_cost into
-        // base (product) + design (surcharge from selected design).
+        // ── Labor breakdown ──
         $breakdown = $item->customization_breakdown ?? [];
         $item->base_labor_cost   = (float) ($item->product?->labor_cost ?? 0);
         $item->design_labor_cost = (float) ($breakdown['design_labor_surcharge'] ?? 0);
         $item->total_labor_cost  = (float) ($item->labor_cost
             ?? ($item->base_labor_cost + $item->design_labor_cost));
 
-        // ── Assigned employee (NEW) ──
-        // Item snapshot first (set at order creation from product's
-        // default), fall back to product's current default if the
-        // snapshot is somehow empty. Read-only — no manual override.
+        // ── Assigned employee ──
         $item->resolved_employee = $item->assignedEmployee
-    ?? $item->product?->assignedEmployee
-    ?? null;
+            ?? $item->product?->assignedEmployee
+            ?? null;
 
-// ── Display status override ──
-// Kiosk orders don't copy the product's default employee into the
-// order_item, so their labor_status stays 'pending' in the DB. For the
-// admin view, treat "pending + a resolvable employee" as "assigned".
-// This is display-only — the DB value is unchanged.
-$item->display_labor_status =
-    ($item->labor_status === 'pending' && $item->resolved_employee)
-        ? 'assigned'
-        : $item->labor_status;
-
+        // Display status override (kiosk orders)
+        $item->display_labor_status =
+            ($item->labor_status === 'pending' && $item->resolved_employee)
+                ? 'assigned'
+                : $item->labor_status;
 
         // ── Price summary ──
         $item->finish_surcharge       = (float) ($breakdown['finish_surcharge']       ?? $item->finish_surcharge ?? 0);
@@ -98,7 +90,7 @@ $item->display_labor_status =
 
         // ── Normalize customization_data ──
         $customData = $item->customization_data ?? [];
-        $partsData = !empty($customData['parts']) && is_array($customData['parts'])
+        $partsData  = !empty($customData['parts']) && is_array($customData['parts'])
             ? $customData['parts']
             : [];
         if (empty($partsData)) {
@@ -107,14 +99,19 @@ $item->display_labor_status =
             }
         }
 
-        // ── Parts list ──
-        $partsList = [];
+        // ── Parts list (iterate in sort_order so the composite
+        //    layer order matches what the customer saw) ──
+        $partsList   = [];
+        $sortedParts = collect();
+
         if ($item->product) {
-            foreach ($item->product->parts as $part) {
+            $sortedParts = $item->product->parts->sortBy('sort_order')->values();
+
+            foreach ($sortedParts as $part) {
                 $pData = $partsData[$part->id] ?? null;
 
                 $designId = $pData['design_id'] ?? null;
-                $design = null;
+                $design   = null;
                 if ($designId) {
                     $design = $part->designs->firstWhere('id', $designId);
                 }
@@ -123,18 +120,18 @@ $item->display_labor_status =
                         ?? $part->designs->first();
                 }
 
-                $enabledFields = $part->dimension_fields ?? [];
-                $dims = [];
-                $hasChangedDim = false;
-                $partDimCost = 0.0;
+                $enabledFields  = $part->dimension_fields ?? [];
+                $dims           = [];
+                $hasChangedDim  = false;
+                $partDimCost    = 0.0;
 
                 foreach ($enabledFields as $f) {
                     $standard = $part->{"standard_{$f}"};
                     $custom   = $pData[$f] ?? null;
                     if ($standard === null && $custom === null) continue;
 
-                    $stdF  = $standard !== null ? (float) $standard : null;
-                    $custF = $custom   !== null ? (float) $custom   : $stdF;
+                    $stdF    = $standard !== null ? (float) $standard : null;
+                    $custF   = $custom   !== null ? (float) $custom   : $stdF;
                     $changed = $stdF !== null && $custF !== null && abs($stdF - $custF) > 0.001;
 
                     if ($changed) {
@@ -152,7 +149,7 @@ $item->display_labor_status =
                 }
 
                 $designIsNonDefault = $design && !$design->is_default;
-                $isCustomized = $hasChangedDim || $designIsNonDefault;
+                $isCustomized       = $hasChangedDim || $designIsNonDefault;
 
                 $partsList[] = [
                     'part_id'           => $part->id,
@@ -162,7 +159,7 @@ $item->display_labor_status =
                     'design_image_path' => $design?->image_path,
                     'design_is_default' => (bool) ($design?->is_default ?? false),
                     'design_cost'       => $designIsNonDefault ? (float) $design->additional_cost : 0.0,
-                    'design_labor_cost' => $designIsNonDefault ? (float) ($design->additional_labor_cost ?? 0) : 0.0, // ← NEW
+                    'design_labor_cost' => $designIsNonDefault ? (float) ($design->additional_labor_cost ?? 0) : 0.0,
                     'dimensions'        => $dims,
                     'dimension_cost'    => round($partDimCost, 2),
                     'is_customized'     => $isCustomized,
@@ -172,12 +169,86 @@ $item->display_labor_status =
             }
         }
 
-        $item->parts_breakdown         = $partsList;
-        $item->customized_parts_count  = collect($partsList)->where('is_customized', true)->count();
-        $item->has_parts               = count($partsList) > 0;
-        $item->has_any_customization   = $item->customized_parts_count > 0
+        /* ─────────────────────────────────────────────────────────
+         * COMPOSITE PREVIEW
+         * ───────────────────────────────────────────────────────── */
+        $item->canvas_width  = (int) ($item->product?->canvas_width  ?? 1200);
+        $item->canvas_height = (int) ($item->product?->canvas_height ?? 900);
+
+        $item->base_image_url = $item->variant?->base_image_path
+            ? asset('storage/' . $item->variant->base_image_path)
+            : null;
+
+        $item->composite_fallback_url = $item->display_image_path
+            ? asset('storage/' . $item->display_image_path)
+            : null;
+
+        $item->design_layers = $sortedParts
+            ->map(function ($part) use ($partsData) {
+                $pData    = $partsData[$part->id] ?? null;
+                $designId = $pData['design_id'] ?? null;
+
+                $design = $designId
+                    ? $part->designs->firstWhere('id', $designId)
+                    : null;
+
+                if (!$design) {
+                    $design = $part->designs->firstWhere('is_default', true)
+                        ?? $part->designs->first();
+                }
+
+                return ($design && $design->image_path)
+                    ? asset('storage/' . $design->image_path)
+                    : null;
+            })
+            ->filter()
+            ->values()
+            ->all();
+
+        $item->parts_breakdown        = $partsList;
+        $item->customized_parts_count = collect($partsList)->where('is_customized', true)->count();
+        $item->has_parts              = count($partsList) > 0;
+        $item->has_any_customization  = $item->customized_parts_count > 0
             || $item->finish_option_resolved === 'standard';
     }
+
+    /* ═══════════════════════════════════════════════════════════════
+     *  PAYMENT BREAKDOWN — kiosk downpayment support
+     *  Derives the paid-so-far, remaining, and amount-due-at-cashier
+     *  figures so the admin UI can render a consistent summary
+     *  regardless of whether the order came from web or kiosk.
+     * ═══════════════════════════════════════════════════════════════ */
+    $percent        = (float) ($order->downpayment_percent ?? 100);
+    $isSplitPayment = $percent < 100;
+    $downpaymentAmt = (float) ($order->downpayment_amount ?? 0);
+    $remainingAmt   = (float) ($order->remaining_amount ?? 0);
+
+    // Legacy fallbacks — derive from total if fields are absent
+    if ($isSplitPayment && $downpaymentAmt <= 0) {
+        $downpaymentAmt = round((float) $order->total * ($percent / 100), 2);
+    }
+    if ($isSplitPayment && $remainingAmt <= 0) {
+        $remainingAmt = round((float) $order->total - $downpaymentAmt, 2);
+    }
+
+    $totalPaid = $order->payments
+        ->where('status', 'paid')
+        ->sum(fn ($p) => (float) $p->amount);
+
+    $amountDueAtCashier = $order->payment_status === 'pending'
+        ? ($isSplitPayment ? $downpaymentAmt : (float) $order->total)
+        : 0.0;
+
+    $order->payment_breakdown = [
+        'is_split_payment'       => $isSplitPayment,
+        'downpayment_percent'    => $percent,
+        'downpayment_amount'     => $downpaymentAmt,
+        'remaining_amount'       => $remainingAmt,
+        'balance_payment_method' => $order->balance_payment_method, // 'cash' | 'gcash' | null
+        'total_paid'             => (float) $totalPaid,
+        'amount_due_at_cashier'  => (float) $amountDueAtCashier,
+        'fully_paid'             => $order->payment_status === 'paid',
+    ];
 
     return Inertia::render('Admin/Orders/Show', [
         'order' => $order,
@@ -185,52 +256,51 @@ $item->display_labor_status =
 }
 
 
+
     /**
      * UPDATE ORDER STATUS
-     * Validates the new status, applies guards:
-     *   - cannot ship unless production is complete,
-     *   - starting "processing" auto-sets production_stage = 'carpentry'.
-     * Saves the order; if it became "shipped", triggers delivery assignment.
      */
+   public function updateStatus(Request $request, Order $order, DeliveryAssignmentService $deliveryService)
+{
+    $request->validate([
+        'status' => 'required|in:pending,accepted,processing,shipped,delivered,cancelled',
+    ]);
 
-    public function updateStatus(Request $request, Order $order, DeliveryAssignmentService $deliveryService)
-    {
-        $request->validate([
-            'status' => 'required|in:pending,accepted,processing,shipped,delivered,cancelled',
-        ]);
+    $newStatus = $request->status;
+    $oldStatus = $order->status;
 
-        $newStatus = $request->status;
-
-        if ($newStatus === 'shipped' && $order->status === 'processing') {
-            if (!$order->isProductionComplete()) {
-                return back()->withErrors(['status' => 'Cannot ship order until production is completed.']);
-            }
+    if ($newStatus === 'shipped' && $order->status === 'processing') {
+        if (!$order->isProductionComplete()) {
+            return back()->withErrors(['status' => 'Cannot ship order until production is completed.']);
         }
-
-        if ($newStatus === 'processing' && !$order->production_stage) {
-            $order->production_stage = 'carpentry';
-        }
-
-        $order->status = $newStatus;
-        $order->save();
-
-        if ($newStatus === 'shipped') {
-            $deliveryService->assignForOrder($order);
-        }
-
-        return redirect()->back()->with('success', 'Order status updated.');
     }
 
+    if ($newStatus === 'processing' && !$order->production_stage) {
+        $order->production_stage = 'carpentry';
+    }
 
-        /**
+    $order->status = $newStatus;
+    $order->save();
+
+    // ── Notify the customer about the status change ──
+    app(NotificationService::class)->notifyOrderStatusChanged(
+        $order->fresh(),
+        $oldStatus,
+        $newStatus
+    );
+
+    if ($newStatus === 'shipped') {
+        $deliveryService->assignForOrder($order);
+    }
+
+    return redirect()->back()->with('success', 'Order status updated.');
+}
+
+
+
+    /**
      * UPDATE PRODUCTION STAGE
-     * Enforces workflow rules:
-     *   - only allowed while status is "processing",
-     *   - production must not already be completed,
-     *   - stage cannot move backwards.
-     * Saves the new production_stage.
      */
-
     public function updateProductionStage(Request $request, Order $order)
     {
         $request->validate([
@@ -241,8 +311,8 @@ $item->display_labor_status =
             return back()->withErrors(['stage' => 'Production stages can only be updated when order is in Processing.']);
         }
 
-        $newStage = $request->stage;
-        $stages = Order::getProductionStages();
+        $newStage     = $request->stage;
+        $stages       = Order::getProductionStages();
         $currentIndex = $order->getCurrentStageIndex();
 
         $newIndex = array_search($newStage, $stages);
@@ -264,41 +334,32 @@ $item->display_labor_status =
         return redirect()->back()->with('success', 'Production stage updated.');
     }
 
-
-
-
-        /**
+    /**
      * COMPLETE PRODUCTION
-     * Only allowed while status = processing AND current stage = varnishing
-     * (the last stage). Sets production_stage = 'completed'.
      */
-    public function completeProduction(Order $order)
-    {
-        if ($order->status !== 'processing') {
-            return back()->withErrors(['error' => 'Order must be in Processing to complete production.']);
-        }
-
-        if ($order->production_stage === 'varnishing') {
-            $order->production_stage = 'completed';
-            $order->save();
-            return redirect()->back()->with('success', 'Production marked as completed.');
-        }
-
-        return back()->withErrors(['error' => 'Cannot complete production until all stages are done.']);
+   public function completeProduction(Order $order)
+{
+    if ($order->status !== 'processing') {
+        return back()->withErrors(['error' => 'Order must be in Processing to complete production.']);
     }
 
-    /* ═══════════════════════════════════════════════════════════
-     * LABOR MANAGEMENT — order items
-     * ═══════════════════════════════════════════════════════════ */
+    if ($order->production_stage === 'varnishing') {
+        $order->production_stage = 'completed';
+        $order->save();
+
+        // ── Notify the customer ──
+        app(NotificationService::class)->notifyProductionCompleted($order->fresh());
+
+        return redirect()->back()->with('success', 'Production marked as completed.');
+    }
+
+    return back()->withErrors(['error' => 'Cannot complete production until all stages are done.']);
+}
 
 
 
-        /**
+    /**
      * ASSIGN WORKER
-     * Sets (or clears) the employee on an order item.
-     * On assign: records who assigned it and when, marks labor_status "assigned"
-     * (or keeps "completed" if already finished).
-     * On unassign: resets labor_status to "pending".
      */
     public function assignWorker(Request $request, OrderItem $orderItem)
     {
@@ -319,11 +380,8 @@ $item->display_labor_status =
         return back()->with('success', $employeeId ? 'Worker assigned.' : 'Worker unassigned.');
     }
 
-
-
-        /**
+    /**
      * UPDATE LABOR COST
-     * Validates and saves the labor_cost on the order item.
      */
     public function updateLaborCost(Request $request, OrderItem $orderItem)
     {
@@ -350,36 +408,83 @@ $item->display_labor_status =
         return back()->with('success', 'Production marked complete.');
     }
 
-
-    // app/Http/Controllers/Admin/OrderController.php
-
-public function confirmCash(Request $request, Order $order)
+  public function confirmCash(Request $request, Order $order)
 {
     abort_unless($order->source === 'kiosk' && $order->payment_status === 'pending', 422);
 
+    // ── Resolve the amount the cashier must collect NOW ──
+    // For split-payment orders this is the downpayment amount;
+    // for full-payment orders it's the order total.
+    $percent        = (float) ($order->downpayment_percent ?? 100);
+    $isSplitPayment = $percent < 100;
+    $amountDueNow   = $isSplitPayment
+        ? (float) ($order->downpayment_amount ?? 0)
+        : (float) $order->total;
+
+    // If the downpayment_amount wasn't persisted (legacy order), derive it
+    if ($amountDueNow <= 0 && $isSplitPayment) {
+        $amountDueNow = round((float) $order->total * ($percent / 100), 2);
+    }
+
     $validated = $request->validate([
-        'amount_received' => 'required|numeric|min:' . $order->total,
+        'amount_received' => 'required|numeric|min:' . $amountDueNow,
     ]);
 
-    DB::transaction(function () use ($order, $validated) {
-        Payment::create([
+    $payment = null;
+
+    DB::transaction(function () use ($order, $validated, $amountDueNow, $isSplitPayment, $percent, &$payment) {
+        $paymentType = $isSplitPayment ? 'down_payment' : 'full_payment';
+
+        $payment = Payment::create([
             'order_id'       => $order->id,
-            'amount'         => $order->total,
+            'amount'         => $amountDueNow,
             'method'         => 'cash',
             'status'         => 'paid',
-            'type'           => 'full_payment',
+            'type'           => $paymentType,
             'transaction_id' => 'CASH-' . $order->order_number . '-' . now()->timestamp,
             'paid_at'        => now(),
-            'received_by'    => Auth::id(),   // admin = cashier
+            'received_by'    => Auth::id(),
         ]);
 
-        $order->update(['status' => 'accepted', 'payment_status' => 'paid']);
+        // Update order status
+        $newPaymentStatus = $isSplitPayment ? 'partially_paid' : 'paid';
+
+        $update = [
+            'status'         => 'accepted',
+            'payment_status' => $newPaymentStatus,
+        ];
+
+        // If the order didn't have the split fields, backfill them so the
+        // admin view has a consistent record
+        if ($isSplitPayment && $order->downpayment_percent === null) {
+            $update['downpayment_percent'] = $percent;
+            $update['downpayment_amount']  = $amountDueNow;
+            $update['remaining_amount']    = round((float) $order->total - $amountDueNow, 2);
+        }
+
+        $order->update($update);
     });
 
-return back()->with([
-    'success'    => 'Cash payment confirmed.',
-    'change_due' => (float) $validated['amount_received'] - (float) $order->total,
-]);
+    // Notify the customer
+    if ($payment) {
+        app(NotificationService::class)->notifyPaymentConfirmed($order->fresh(), $payment);
+    }
 
+    $successMessage = $isSplitPayment
+        ? sprintf(
+            'Downpayment of ₱%s received. Remaining ₱%s to be collected via %s.',
+            number_format($amountDueNow, 2),
+            number_format((float) $order->total - $amountDueNow, 2),
+            ($order->balance_payment_method ?? 'cash') === 'gcash' ? 'GCash' : 'Cash on Delivery'
+        )
+        : 'Cash payment confirmed.';
+
+    return back()->with([
+        'success'    => $successMessage,
+        'change_due' => (float) $validated['amount_received'] - $amountDueNow,
+    ]);
 }
+
+
+
 }

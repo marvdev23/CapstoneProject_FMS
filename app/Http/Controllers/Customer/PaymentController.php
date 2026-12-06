@@ -18,31 +18,6 @@ use Illuminate\Support\Facades\Cookie;
 
 class PaymentController extends Controller
 {
-    /**
-     * Handle successful payment redirect from PayMongo.
-     */
-
-
-    // PAYMENT SUCCESS - Dinhi himoon ang order human makabayad ang customer sa PayMongo.
-// Ang checkout page wala pa naghimo og order; nag-save ra kini sa cart details.
-//
-// 1. Kuhaon ang PayMongo session ID gikan sa session o backup cookie.
-//
-// 2. I-check kung na-process na ba ang payment aron malikayan ang duplicate nga order.
-//
-// 3. Kuhaon ang mga na-save nga order details, sama sa cart IDs, address, ug delivery fee.
-//
-// 4. Kuhaon pag-usab ang napiling cart items gikan sa database.
-//
-// 5. Kwentahon pag-usab ang total sa server aron masiguro nga sakto ang presyo.
-//
-// 6. Sulod sa database transaction, himoon ang order ug order items, i-deduct ang
-//    raw materials, i-save ang payment, ug tangtangon ang napalit nga cart items.
-//
-// 7. Human ma-save ang tanan nga walay error, i-trigger ang PaymentReceived event
-//    aron ma-update o ma-notify ang admin ug notification system.
-//
-// 8. Limpyohan ang session ug cookie, unya i-redirect ang customer sa iyang orders page.
     public function success(Request $request)
     {
         // Get session ID from session or cookie
@@ -88,32 +63,58 @@ class PaymentController extends Controller
         }
 
         // ✅ Compute totals — variant-aware
-       $subtotal = $cartItems->sum(function ($item) {
-    $unitPrice = (float) ($item->variant?->price ?? $item->product->price)
-               + (float) ($item->product->labor_cost ?? 0);
-    return $unitPrice * $item->quantity;
-});
+        $subtotal = $cartItems->sum(function ($item) {
+            $unitPrice = (float) ($item->variant?->price ?? $item->product->price)
+                       + (float) ($item->product->labor_cost ?? 0);
+            return $unitPrice * $item->quantity;
+        });
 
         $customizationSurcharge = $cartItems->sum(function ($item) {
             return (float) ($item->customization_surcharge ?? 0);
         });
 
-       // Was: $deliveryFee = 100;
-if (!isset($metadata['delivery_fee'])) {
-    Log::warning('[PAYMENT] delivery_fee missing from metadata — defaulting to 0', [
-        'checkout_session_id' => $checkoutSessionId,
-        'metadata_keys'       => array_keys($metadata),
-    ]);
-}
-$deliveryFee = (float) ($metadata['delivery_fee'] ?? 0);
+        if (!isset($metadata['delivery_fee'])) {
+            Log::warning('[PAYMENT] delivery_fee missing from metadata — defaulting to 0', [
+                'checkout_session_id' => $checkoutSessionId,
+                'metadata_keys'       => array_keys($metadata),
+            ]);
+        }
+        $deliveryFee = (float) ($metadata['delivery_fee'] ?? 0);
 
-$total = $subtotal + $customizationSurcharge + $deliveryFee;
+        $total = $subtotal + $customizationSurcharge + $deliveryFee;
 
-        $paymentMethod = $metadata['payment_method'] ?? 'cash_on_delivery';
-        $paymentType = $metadata['payment_type'] ?? 'down_payment';
-        $paymentAmount = ($paymentType === 'down_payment') ? $total * 0.5 : $total;
+        // ═══════════════════════════════════════════════════════════════
+        //  Flexible downpayment (50%–100%)
+        //  - full_payment  → charge 100%
+        //  - down_payment  → charge the saved percent, clamped to 50–100
+        //  - prefer $metadata['downpayment_amount'] (exact amount sent to
+        //    PayMongo) when available, so Payment.amount always matches
+        //    what was actually charged
+        // ═══════════════════════════════════════════════════════════════
+        $paymentMethod      = $metadata['payment_method'] ?? 'cash_on_delivery';
+        $paymentType        = $metadata['payment_type'] ?? 'down_payment';
+        $downpaymentPercent = (float) ($metadata['downpayment_percent'] ?? 50);
 
-       $materialService = new OrderMaterialService(new \App\Services\MaterialRequirementCalculator());
+        if ($paymentType === 'full_payment') {
+            $paymentAmount = $total;
+        } else {
+            $clampedPercent = min(100, max(50, $downpaymentPercent));
+            $paymentAmount  = $total * ($clampedPercent / 100);
+        }
+
+        if (isset($metadata['downpayment_amount']) && $metadata['downpayment_amount'] !== null) {
+            $paymentAmount = (float) $metadata['downpayment_amount'];
+        }
+
+        Log::info('[PAYMENT] Amount resolved', [
+            'session_id'          => $checkoutSessionId,
+            'payment_type'        => $paymentType,
+            'downpayment_percent' => $downpaymentPercent,
+            'total'               => $total,
+            'payment_amount'      => $paymentAmount,
+        ]);
+
+        $materialService = new OrderMaterialService(new \App\Services\MaterialRequirementCalculator());
 
         // ✅ Declare $payment outside the transaction so we can dispatch the event after commit
         $payment = null;
@@ -145,34 +146,33 @@ $total = $subtotal + $customizationSurcharge + $deliveryFee;
                 'longitude'        => $metadata['longitude'] ?? null,
             ]);
 
-           foreach ($cartItems as $cartItem) {
-    // ✅ Resolve unit price with variant AND labor cost
-    $unitPrice = (float) ($cartItem->variant?->price ?? $cartItem->product->price)
-               + (float) ($cartItem->product->labor_cost ?? 0);
+            foreach ($cartItems as $cartItem) {
+                // ✅ Resolve unit price with variant AND labor cost
+                $unitPrice = (float) ($cartItem->variant?->price ?? $cartItem->product->price)
+                           + (float) ($cartItem->product->labor_cost ?? 0);
 
-               $breakdown        = $cartItem->customization_breakdown ?? [];
-$designLabor      = (float) ($breakdown['design_labor_surcharge'] ?? 0);
-$totalLabor       = (float) ($cartItem->product->labor_cost ?? 0) + $designLabor;
-$defaultAssignee  = $cartItem->product->assigned_employee_id;
+                $breakdown       = $cartItem->customization_breakdown ?? [];
+                $designLabor     = (float) ($breakdown['design_labor_surcharge'] ?? 0);
+                $totalLabor      = (float) ($cartItem->product->labor_cost ?? 0) + $designLabor;
+                $defaultAssignee = $cartItem->product->assigned_employee_id;
 
-   $orderItem = OrderItem::create([
-    'order_id'                => $order->id,
-    'product_id'              => $cartItem->product_id,
-    'variant_id'              => $cartItem->variant_id,
-    'quantity'                => $cartItem->quantity,
-    'price'                   => $unitPrice,
-    'customization_surcharge' => (float) ($cartItem->customization_surcharge ?? 0),
-    'customization_breakdown' => $cartItem->customization_breakdown,
-    'customization_data'      => $cartItem->customization_data,
-    'labor_cost'              => $totalLabor,
-    'labor_status'            => $defaultAssignee ? 'assigned' : 'pending',
-    'assigned_employee_id'    => $defaultAssignee,
-    'assigned_by'             => $defaultAssignee ? null : null, // admin will fill on assignment
-    'assigned_at'             => $defaultAssignee ? now() : null,
-    'finish_option'           => $cartItem->customization_data['finish_option'] ?? 'ordinary',
-    'finish_surcharge'        => (float) ($cartItem->customization_breakdown['finish_surcharge'] ?? 0),
-]);
-    // assigned_employee_id stays NULL until admin assigns
+                $orderItem = OrderItem::create([
+                    'order_id'                => $order->id,
+                    'product_id'              => $cartItem->product_id,
+                    'variant_id'              => $cartItem->variant_id,
+                    'quantity'                => $cartItem->quantity,
+                    'price'                   => $unitPrice,
+                    'customization_surcharge' => (float) ($cartItem->customization_surcharge ?? 0),
+                    'customization_breakdown' => $cartItem->customization_breakdown,
+                    'customization_data'      => $cartItem->customization_data,
+                    'labor_cost'              => $totalLabor,
+                    'labor_status'            => $defaultAssignee ? 'assigned' : 'pending',
+                    'assigned_employee_id'    => $defaultAssignee,
+                    'assigned_by'             => $defaultAssignee ? null : null,
+                    'assigned_at'             => $defaultAssignee ? now() : null,
+                    'finish_option'           => $cartItem->customization_data['finish_option'] ?? 'ordinary',
+                    'finish_surcharge'        => (float) ($cartItem->customization_breakdown['finish_surcharge'] ?? 0),
+                ]);
 
                 $product = $cartItem->product;
 
@@ -198,8 +198,8 @@ $defaultAssignee  = $cartItem->product->assigned_employee_id;
                 } catch (\Exception $e) {
                     Log::error('[PAYMENT_SUCCESS] Material service failed for order item', [
                         'order_item_id' => $orderItem->id,
-                        'error' => $e->getMessage(),
-                        'trace' => $e->getTraceAsString(),
+                        'error'         => $e->getMessage(),
+                        'trace'         => $e->getTraceAsString(),
                     ]);
                     throw $e;
                 }
@@ -207,13 +207,13 @@ $defaultAssignee  = $cartItem->product->assigned_employee_id;
 
             // ✅ Create Payment and assign to outer variable
             $payment = Payment::create([
-                'order_id' => $order->id,
-                'amount' => $paymentAmount,
-                'method' => 'paymongo',
-                'status' => 'paid',
-                'type' => $paymentType,
+                'order_id'       => $order->id,
+                'amount'         => $paymentAmount,
+                'method'         => 'paymongo',
+                'status'         => 'paid',
+                'type'           => $paymentType,
                 'transaction_id' => $checkoutSessionId,
-                'paid_at' => now(),
+                'paid_at'        => now(),
             ]);
 
             // Clear cart
@@ -235,19 +235,12 @@ $defaultAssignee  = $cartItem->product->assigned_employee_id;
             ->with('success', 'Payment successful! Your order has been placed.');
     }
 
-    /**
-     * Handle payment cancellation.
-     */
     public function cancel(Request $request)
     {
         return redirect()->route('customer.cart.index')
             ->with('info', 'You cancelled the payment. You can try again anytime.');
     }
 
-    /**
-     * Get cart items for the current user, optionally filtered by selected IDs.
-     * Variant-aware eager-load.
-     */
     private function getCartItems(array $selectedIds = [])
     {
         $userId = Auth::id();

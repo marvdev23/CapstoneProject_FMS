@@ -20,10 +20,14 @@ class ProductResource extends JsonResource
             'is_customizable' => (bool) $this->is_customizable,
             'labor_cost'      => (float) ($this->labor_cost ?? 0),
 
-            // ─── NEW: Ordinary / Standard finish surcharge ───
+            // ─── Preview canvas (NEW) ───
+            'canvas_width'  => (int) ($this->canvas_width  ?? 0),
+            'canvas_height' => (int) ($this->canvas_height ?? 0),
+
+            // ─── Ordinary / Standard finish surcharge ───
             'standard_finish_surcharge' => (float) ($this->standard_finish_surcharge ?? 0),
 
-            // ─── NEW: The single finish material attached to this product ───
+            // ─── The single finish material attached to this product ───
             'finish_material' => $this->whenLoaded('finishMaterial', fn () =>
                 $this->finishMaterial
                     ? [
@@ -66,7 +70,14 @@ class ProductResource extends JsonResource
                     'description' => $v->description,
                     'is_active'   => (bool) $v->is_active,
                     'sort_order'  => (int) $v->sort_order,
-                    'images'      => $v->relationLoaded('images')
+
+                    // ─── Preview base image (NEW) ───
+                    'base_image_path' => $v->base_image_path,
+                    'base_image_url'  => $v->base_image_path
+                        ? asset('storage/' . $v->base_image_path)
+                        : null,
+
+                    'images' => $v->relationLoaded('images')
                         ? $v->images->map(fn ($img) => [
                             'id'  => $img->id,
                             'url' => asset('storage/' . $img->path),
@@ -75,7 +86,7 @@ class ProductResource extends JsonResource
                 ])
             ),
 
-            // ─── Parts — now with designs + customization meta ───
+            // ─── Parts with designs + customization meta ───
             'parts' => $this->whenLoaded('parts', fn () =>
                 $this->parts->map(fn ($p) => [
                     'id'                 => $p->id,
@@ -86,27 +97,25 @@ class ProductResource extends JsonResource
                     'dimension_fields'   => $p->dimension_fields ?? [],
                     'sort_order'         => (int) $p->sort_order,
 
-                    // ── NEW: customization meta ──
                     'is_customizable'        => (bool) ($p->is_customizable ?? false),
                     'allow_design_selection' => (bool) ($p->allow_design_selection ?? false),
                     'dimension_bounds'       => $p->dimension_bounds ?: null,
                     'dimension_pricing'      => $p->dimension_pricing ?: null,
 
-                    // ── NEW: design options ──
-                  'designs' => $p->relationLoaded('designs')
-    ? $p->designs->map(fn ($d) => [
-        'id'                    => $d->id,
-        'name'                  => $d->name,
-        'image_url'             => $d->image_path
-            ? \Illuminate\Support\Facades\Storage::disk('public')->url($d->image_path)
-            : null,
-        'additional_cost'       => (float) $d->additional_cost,
-        'additional_labor_cost' => (float) ($d->additional_labor_cost ?? 0),   // ← NEW
-        'is_default'            => (bool) $d->is_default,
-        'sort_order'            => (int) $d->sort_order,
-    ])
-    : [],
-                    // ── Standard dimensions (existing) ──
+                    'designs' => $p->relationLoaded('designs')
+                        ? $p->designs->map(fn ($d) => [
+                            'id'                    => $d->id,
+                            'name'                  => $d->name,
+                            'image_url'             => $d->image_path
+                                ? Storage::disk('public')->url($d->image_path)
+                                : null,
+                            'additional_cost'       => (float) $d->additional_cost,
+                            'additional_labor_cost' => (float) ($d->additional_labor_cost ?? 0),
+                            'is_default'            => (bool) $d->is_default,
+                            'sort_order'            => (int) $d->sort_order,
+                        ])
+                        : [],
+
                     'standard_length'    => $p->standard_length    !== null ? (float) $p->standard_length    : null,
                     'standard_width'     => $p->standard_width     !== null ? (float) $p->standard_width     : null,
                     'standard_height'    => $p->standard_height    !== null ? (float) $p->standard_height    : null,

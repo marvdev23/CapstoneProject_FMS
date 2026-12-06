@@ -10,7 +10,11 @@ class Order extends Model
     'user_id', 'order_number', 'total', 'status', 'payment_status',
     'shipping_address', 'delivery_zone', 'delivery_fee', 'notes',
     'latitude', 'longitude',
-    'source', 'kiosk_id', 'customer_name', 'customer_phone',  // NEW
+    'source', 'kiosk_id', 'customer_name', 'customer_phone',
+      'downpayment_percent',
+    'downpayment_amount',
+    'remaining_amount',
+    'balance_payment_method', // NEW
 ];
 
 protected $casts = [
@@ -18,6 +22,9 @@ protected $casts = [
     'delivery_fee'     => 'float',
     'production_stage' => 'string',
     'source'           => 'string',                            // NEW
+     'downpayment_percent' => 'decimal:2',
+    'downpayment_amount'  => 'decimal:2',
+    'remaining_amount'    => 'decimal:2',
 ];
 
     public function user()
@@ -44,7 +51,7 @@ protected $casts = [
     {
         $year = date('Y');
         $prefix = 'FMS-' . $year . '-';
-        
+
         // Find the order with the highest numerical value for this year
         $lastOrder = static::where('order_number', 'LIKE', $prefix . '%')
             ->orderByRaw('CAST(SUBSTRING(order_number, -4) AS UNSIGNED) DESC')
@@ -55,7 +62,7 @@ protected $casts = [
             // Extract the last 4 digits and add 1
             $number = intval(substr($lastOrder->order_number, -4)) + 1;
         }
-        
+
         // Loop just in case there is a gap or manual entry collision
         do {
             $orderNumber = $prefix . str_pad($number, 4, '0', STR_PAD_LEFT);

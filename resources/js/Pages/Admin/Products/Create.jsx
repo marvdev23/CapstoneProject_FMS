@@ -129,23 +129,26 @@ export default function Create({
     finishMaterials = [],
     employees = [],   // ← NEW
 }) {
-    const { data, setData, post, processing, errors } = useForm({
-        category_id: '',
-        name: '',
-        description: '',
-        stock_quantity: 0,
-        status: 'active',
-        standard_finish_surcharge: '',
-        finish_material_id: '',
-        labor_cost: '',              // ← NEW
-        assigned_employee_id: '',    // ← NEW
-        variants: [],
-        parts: [{ ...EMPTY_PART }],
-    });
+   const { data, setData, post, processing, errors } = useForm({
+    category_id: '',
+    name: '',
+    description: '',
+    stock_quantity: 0,
+    status: 'active',
+    standard_finish_surcharge: '',
+    finish_material_id: '',
+    labor_cost: '',
+    assigned_employee_id: '',
+    canvas_width: '',           // ← NEW
+    canvas_height: '',          // ← NEW
+    variants: [],
+    parts: [{ ...EMPTY_PART }],
+});
 
     const [isPickerOpen, setIsPickerOpen] = useState(false);
     const [woodPreviews, setWoodPreviews] = useState({});
     const [designPreviews, setDesignPreviews] = useState({});
+    const [baseImagePreviews, setBaseImagePreviews] = useState({});   // ← NEW
     const [expandedParts, setExpandedParts] = useState({ 0: true });
     const partRefs = useRef([]);
 
@@ -157,27 +160,38 @@ export default function Create({
         for (const id of materialIds) {
             const wood = woodMaterials.find((w) => w.id === id);
             if (!wood || next.some((v) => v.material_id === id)) continue;
-            next.push({
-                material_id: wood.id,
-                name: wood.name,
-                price: '',
-                description: '',
-                is_active: true,
-                sort_order: next.length,
-                images: [],
-            });
+           next.push({
+    material_id: wood.id,
+    name: wood.name,
+    price: '',
+    description: '',
+    is_active: true,
+    sort_order: next.length,
+    images: [],
+    base_image: null,          // ← NEW
+});
         }
         setData('variants', next);
     };
 
-    const removeWoodType = (idx) => {
-        const next = [...data.variants];
-        next.splice(idx, 1);
-        setData('variants', next);
-        const p = { ...woodPreviews };
-        delete p[idx];
-        setWoodPreviews(p);
-    };
+   const removeWoodType = (idx) => {
+    const next = [...data.variants];
+    next.splice(idx, 1);
+    setData('variants', next);
+
+    const p = { ...woodPreviews };
+    delete p[idx];
+    setWoodPreviews(p);
+
+    // ← NEW: shift base image previews so the remaining variants stay aligned
+    const bp = {};
+    Object.keys(baseImagePreviews).forEach((k) => {
+        const i = Number(k);
+        if (i < idx) bp[i] = baseImagePreviews[k];
+        else if (i > idx) bp[i - 1] = baseImagePreviews[k];
+    });
+    setBaseImagePreviews(bp);
+};
 
     const updateWoodType = (idx, field, value) => {
         const next = [...data.variants];
@@ -203,6 +217,24 @@ export default function Create({
         p[idx].splice(imageIdx, 1);
         setWoodPreviews(p);
     };
+
+    const handleVariantBaseImage = (idx, file) => {
+    const next = [...data.variants];
+    next[idx].base_image = file;
+    setData('variants', next);
+    const p = { ...baseImagePreviews };
+    p[idx] = URL.createObjectURL(file);
+    setBaseImagePreviews(p);
+};
+
+const removeVariantBaseImage = (idx) => {
+    const next = [...data.variants];
+    next[idx].base_image = null;
+    setData('variants', next);
+    const p = { ...baseImagePreviews };
+    delete p[idx];
+    setBaseImagePreviews(p);
+};
 
     /* Part handlers */
     const togglePartExpand = (idx) => {
@@ -368,54 +400,63 @@ export default function Create({
     };
 
     /* Submit */
-    const handleSubmit = (e) => {
-        e.preventDefault();
+   /* Submit */
+const handleSubmit = (e) => {
+    e.preventDefault();
 
-        if (data.variants.length === 0) { alert('Please add at least one wood type.'); return; }
-        for (const wt of data.variants) {
-            if (wt.price === '' || wt.price === null) { alert(`Wood type "${wt.name}" needs a price.`); return; }
-            if (!wt.images || wt.images.length === 0) { alert(`Please upload a finished-product photo for "${wt.name}".`); return; }
+    if (data.variants.length === 0) { alert('Please add at least one wood type.'); return; }
+    for (const wt of data.variants) {
+        if (wt.price === '' || wt.price === null) { alert(`Wood type "${wt.name}" needs a price.`); return; }
+        if (!wt.images || wt.images.length === 0) { alert(`Please upload a finished-product photo for "${wt.name}".`); return; }
+
+        // ─── NEW (Patch 8): base image requires canvas dims ───
+        if (wt.base_image && (data.canvas_width === '' || data.canvas_height === '')) {
+            alert(`Set the preview canvas width and height before uploading a base image for "${wt.name}".`);
+            return;
         }
-        if (data.parts.length === 0) { alert('Please add at least one furniture part.'); return; }
-        for (const part of data.parts) {
-            if (!part.name || part.name.trim() === '') { alert('Every part needs a name.'); return; }
+    }
+    if (data.parts.length === 0) { alert('Please add at least one furniture part.'); return; }
+    for (const part of data.parts) {
+        if (!part.name || part.name.trim() === '') { alert('Every part needs a name.'); return; }
+        for (const f of part.dimension_fields || []) {
+            const key = `standard_${f}`;
+            if (part[key] === '' || part[key] === null || part[key] === undefined) {
+                alert(`Please enter a standard ${f} for part "${part.name}".`); return;
+            }
+        }
+        if (part.is_customizable) {
             for (const f of part.dimension_fields || []) {
-                const key = `standard_${f}`;
-                if (part[key] === '' || part[key] === null || part[key] === undefined) {
-                    alert(`Please enter a standard ${f} for part "${part.name}".`); return;
+                const b = (part.dimension_bounds || {})[f] || {};
+                if (b.min === '' || b.max === '' || b.min === undefined || b.max === undefined) {
+                    alert(`Set both min and max for "${f}" on part "${part.name}".`); return;
                 }
-            }
-            if (part.is_customizable) {
-                for (const f of part.dimension_fields || []) {
-                    const b = (part.dimension_bounds || {})[f] || {};
-                    if (b.min === '' || b.max === '' || b.min === undefined || b.max === undefined) {
-                        alert(`Set both min and max for "${f}" on part "${part.name}".`); return;
-                    }
-                    if (Number(b.min) > Number(b.max)) {
-                        alert(`Min must be ≤ max for "${f}" on part "${part.name}".`); return;
-                    }
-                    const price = (part.dimension_pricing || {})[f];
-                    if (price === '' || price === undefined || price === null || Number(price) < 0) {
-                        alert(`Please set a valid Price per Inch for "${f}" on part "${part.name}".`); return;
-                    }
+                if (Number(b.min) > Number(b.max)) {
+                    alert(`Min must be ≤ max for "${f}" on part "${part.name}".`); return;
                 }
-            }
-            if (part.allow_design_selection) {
-                if (!part.designs || part.designs.length === 0) {
-                    alert(`Add at least one design for part "${part.name}".`); return;
-                }
-                for (const d of part.designs) {
-                    if (!d.name || !d.name.trim()) { alert(`Every design on part "${part.name}" needs a name.`); return; }
-                    if (!d.image && !d.existing_image_path) { alert(`Design "${d.name}" on part "${part.name}" needs an image.`); return; }
-                    if (!d.is_default && (d.additional_cost === '' || d.additional_cost === null || Number(d.additional_cost) < 0)) {
-                        alert(`Please enter a valid additional cost for design "${d.name}".`); return;
-                    }
+                const price = (part.dimension_pricing || {})[f];
+                if (price === '' || price === undefined || price === null || Number(price) < 0) {
+                    alert(`Please set a valid Price per Inch for "${f}" on part "${part.name}".`); return;
                 }
             }
         }
+        if (part.allow_design_selection) {
+            if (!part.designs || part.designs.length === 0) {
+                alert(`Add at least one design for part "${part.name}".`); return;
+            }
+            for (const d of part.designs) {
+                if (!d.name || !d.name.trim()) { alert(`Every design on part "${part.name}" needs a name.`); return; }
+                if (!d.image && !d.existing_image_path) { alert(`Design "${d.name}" on part "${part.name}" needs an image.`); return; }
+                if (!d.is_default && (d.additional_cost === '' || d.additional_cost === null || Number(d.additional_cost) < 0)) {
+                    alert(`Please enter a valid additional cost for design "${d.name}".`); return;
+                }
+            }
+        }
+    }
 
-        post(route('admin.products.store'), { forceFormData: true });
-    };
+    post(route('admin.products.store'), { forceFormData: true });
+};
+
+
 
     return (
         <AdminLayout>
@@ -449,141 +490,180 @@ export default function Create({
                                     </div>
                                 )}
 
-                                {/* BASIC INFO */}
-                                <section className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                                    <div>
-                                        <label className="block text-sm font-medium text-stone-700 mb-1.5">
-                                            Category <span className="text-rose-500">*</span>
-                                        </label>
-                                        <div className="relative">
-                                            <TagIcon className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
-                                            <select
-                                                value={data.category_id}
-                                                onChange={(e) => setData('category_id', e.target.value)}
-                                                className="block w-full rounded-lg border-stone-200 bg-stone-50/60 pl-9 pr-10 py-2.5 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 appearance-none transition-shadow"
-                                                required
-                                            >
-                                                <option value="">Select category</option>
-                                                {categories.map((c) => (
-                                                    <option key={c.id} value={c.id}>{c.name}</option>
-                                                ))}
-                                            </select>
-                                            <ChevronDownIcon className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400 pointer-events-none" />
-                                        </div>
-                                    </div>
+                               {/* BASIC INFO */}
+<section className="grid grid-cols-1 md:grid-cols-2 gap-5">
+    <div>
+        <label className="block text-sm font-medium text-stone-700 mb-1.5">
+            Category <span className="text-rose-500">*</span>
+        </label>
+        <div className="relative">
+            <TagIcon className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
+            <select
+                value={data.category_id}
+                onChange={(e) => setData('category_id', e.target.value)}
+                className="block w-full rounded-lg border-stone-200 bg-stone-50/60 pl-9 pr-10 py-2.5 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 appearance-none transition-shadow"
+                required
+            >
+                <option value="">Select category</option>
+                {categories.map((c) => (
+                    <option key={c.id} value={c.id}>{c.name}</option>
+                ))}
+            </select>
+            <ChevronDownIcon className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400 pointer-events-none" />
+        </div>
+    </div>
 
-                                    <div>
-                                        <label className="block text-sm font-medium text-stone-700 mb-1.5">
-                                            Product Name <span className="text-rose-500">*</span>
-                                        </label>
-                                        <div className="relative">
-                                            <CubeIcon className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
-                                            <input
-                                                type="text"
-                                                value={data.name}
-                                                onChange={(e) => setData('name', e.target.value)}
-                                                className="block w-full rounded-lg border-stone-200 bg-stone-50/60 pl-9 pr-4 py-2.5 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 transition-shadow"
-                                                placeholder="e.g. Dining Chair"
-                                                required
-                                            />
-                                        </div>
-                                    </div>
+    <div>
+        <label className="block text-sm font-medium text-stone-700 mb-1.5">
+            Product Name <span className="text-rose-500">*</span>
+        </label>
+        <div className="relative">
+            <CubeIcon className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
+            <input
+                type="text"
+                value={data.name}
+                onChange={(e) => setData('name', e.target.value)}
+                className="block w-full rounded-lg border-stone-200 bg-stone-50/60 pl-9 pr-4 py-2.5 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 transition-shadow"
+                placeholder="e.g. Dining Chair"
+                required
+            />
+        </div>
+    </div>
 
-                                                                       <div>
-                                        <label className="block text-sm font-medium text-stone-700 mb-1.5">
-                                            Opening Stock Quantity
-                                        </label>
-                                        <input
-                                            type="number"
-                                            min="0"
-                                            value={data.stock_quantity}
-                                            onChange={(e) => setData('stock_quantity', parseInt(e.target.value) || 0)}
-                                            className="block w-full rounded-lg border-stone-200 bg-stone-50/60 px-4 py-2.5 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 transition-shadow tabular-nums"
-                                        />
-                                        <p className="mt-1 text-[11px] text-stone-500">
-                                            Initial units on hand. Materials are not deducted for these units. Use Record Production after saving to manufacture additional units with material accounting.
-                                        </p>
-                                    </div>
+    <div>
+        <label className="block text-sm font-medium text-stone-700 mb-1.5">
+            Opening Stock Quantity
+        </label>
+        <input
+            type="number"
+            min="0"
+            value={data.stock_quantity}
+            onChange={(e) => setData('stock_quantity', parseInt(e.target.value) || 0)}
+            className="block w-full rounded-lg border-stone-200 bg-stone-50/60 px-4 py-2.5 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 transition-shadow tabular-nums"
+        />
+        <p className="mt-1 text-[11px] text-stone-500">
+            Initial units on hand. Materials are not deducted for these units. Use Record Production after saving to manufacture additional units with material accounting.
+        </p>
+    </div>
 
-                                    <div>
-                                        <label className="block text-sm font-medium text-stone-700 mb-1.5">
-                                            Status
-                                        </label>
-                                        <select
-                                            value={data.status}
-                                            onChange={(e) => setData('status', e.target.value)}
-                                            className="block w-full rounded-lg border-stone-200 bg-stone-50/60 px-4 py-2.5 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 transition-shadow"
-                                        >
-                                            <option value="active">Active</option>
-                                            <option value="inactive">Inactive</option>
-                                        </select>
-                                    </div>
+    <div>
+        <label className="block text-sm font-medium text-stone-700 mb-1.5">
+            Status
+        </label>
+        <select
+            value={data.status}
+            onChange={(e) => setData('status', e.target.value)}
+            className="block w-full rounded-lg border-stone-200 bg-stone-50/60 px-4 py-2.5 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 transition-shadow"
+        >
+            <option value="active">Active</option>
+            <option value="inactive">Inactive</option>
+        </select>
+    </div>
 
-                                    {/* ─── NEW: Base Labor Cost ─── */}
-                                    <div>
-                                        <label className="block text-sm font-medium text-stone-700 mb-1.5">
-                                            Base Labor Cost <span className="text-rose-500">*</span>
-                                        </label>
-                                        <div className="relative">
-                                            <WrenchIcon className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
-                                            <span className="absolute left-9 top-1/2 -translate-y-1/2 text-stone-400 text-sm">₱</span>
-                                            <input
-                                                type="number"
-                                                step="0.01"
-                                                min="0"
-                                                value={data.labor_cost}
-                                                onChange={(e) => setData('labor_cost', e.target.value)}
-                                                className="block w-full rounded-lg border-stone-200 bg-stone-50/60 pl-12 pr-4 py-2.5 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 tabular-nums"
-                                                placeholder="0.00"
-                                            />
-                                        </div>
-                                        <p className="mt-1 text-[11px] text-stone-500">
-                                            Default labor for the standard design. Design-specific labor adds to this.
-                                        </p>
-                                    </div>
+    <div>
+        <label className="block text-sm font-medium text-stone-700 mb-1.5">
+            Base Labor Cost <span className="text-rose-500">*</span>
+        </label>
+        <div className="relative">
+            <WrenchIcon className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
+            <span className="absolute left-9 top-1/2 -translate-y-1/2 text-stone-400 text-sm">₱</span>
+            <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={data.labor_cost}
+                onChange={(e) => setData('labor_cost', e.target.value)}
+                className="block w-full rounded-lg border-stone-200 bg-stone-50/60 pl-12 pr-4 py-2.5 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 tabular-nums"
+                placeholder="0.00"
+            />
+        </div>
+        <p className="mt-1 text-[11px] text-stone-500">
+            Default labor for the standard design. Design-specific labor adds to this.
+        </p>
+    </div>
 
-                                    {/* ─── NEW: Assigned Employee ─── */}
-                                    <div>
-                                        <label className="block text-sm font-medium text-stone-700 mb-1.5">
-                                            Assigned Employee
-                                        </label>
-                                        <div className="relative">
-                                            <UserCircleIcon className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
-                                            <select
-                                                value={data.assigned_employee_id}
-                                                onChange={(e) => setData('assigned_employee_id', e.target.value)}
-                                                className="block w-full rounded-lg border-stone-200 bg-stone-50/60 pl-9 pr-10 py-2.5 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 appearance-none transition-shadow"
-                                            >
-                                                <option value="">— Unassigned —</option>
-                                                {employees.map((emp) => (
-                                                    <option key={emp.id} value={emp.id}>
-                                                        {emp.name}{emp.position ? ` · ${emp.position}` : ''}
-                                                    </option>
-                                                ))}
-                                            </select>
-                                            <ChevronDownIcon className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400 pointer-events-none" />
-                                        </div>
-                                        <p className="mt-1 text-[11px] text-stone-500">
-                                            Default worker who builds this product. Admin can reassign on each order.
-                                        </p>
-                                    </div>
+    <div>
+        <label className="block text-sm font-medium text-stone-700 mb-1.5">
+            Assigned Employee
+        </label>
+        <div className="relative">
+            <UserCircleIcon className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400" />
+            <select
+                value={data.assigned_employee_id}
+                onChange={(e) => setData('assigned_employee_id', e.target.value)}
+                className="block w-full rounded-lg border-stone-200 bg-stone-50/60 pl-9 pr-10 py-2.5 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 appearance-none transition-shadow"
+            >
+                <option value="">— Unassigned —</option>
+                {employees.map((emp) => (
+                    <option key={emp.id} value={emp.id}>
+                        {emp.name}{emp.position ? ` · ${emp.position}` : ''}
+                    </option>
+                ))}
+            </select>
+            <ChevronDownIcon className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-stone-400 pointer-events-none" />
+        </div>
+        <p className="mt-1 text-[11px] text-stone-500">
+            Default worker who builds this product. Admin can reassign on each order.
+        </p>
+    </div>
 
-                                    <div className="md:col-span-2">
-                                        <label className="block text-sm font-medium text-stone-700 mb-1.5">
-                                            Description
-                                        </label>
-                                        <div className="relative">
-                                            <DocumentTextIcon className="absolute left-3 top-3 h-4 w-4 text-stone-400" />
-                                            <textarea
-                                                value={data.description}
-                                                onChange={(e) => setData('description', e.target.value)}
-                                                rows="2"
-                                                className="block w-full rounded-lg border-stone-200 bg-stone-50/60 pl-9 pr-4 py-2.5 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 transition-shadow resize-none"
-                                                placeholder="Optional product description..."
-                                            />
-                                        </div>
-                                    </div>
-                                </section>
+    <div className="md:col-span-2">
+        <label className="block text-sm font-medium text-stone-700 mb-1.5">
+            Description
+        </label>
+        <div className="relative">
+            <DocumentTextIcon className="absolute left-3 top-3 h-4 w-4 text-stone-400" />
+            <textarea
+                value={data.description}
+                onChange={(e) => setData('description', e.target.value)}
+                rows="2"
+                className="block w-full rounded-lg border-stone-200 bg-stone-50/60 pl-9 pr-4 py-2.5 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 transition-shadow resize-none"
+                placeholder="Optional product description..."
+            />
+        </div>
+    </div>
+
+    {/* ─── NEW (Patch 6): Live Preview Canvas ─── */}
+    <div className="md:col-span-2 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-4">
+        <div className="flex items-center gap-2 mb-3">
+            <div className="h-7 w-7 rounded-lg bg-indigo-100 flex items-center justify-center">
+                <ArrowsPointingOutIcon className="h-4 w-4 text-indigo-700" />
+            </div>
+            <div>
+                <h2 className="text-sm font-semibold text-indigo-900">Live Preview Canvas</h2>
+                <p className="text-[11px] text-indigo-800/70">
+                    Fixed pixel size that every base image and design layer must match. Used for the customer's live composite.
+                </p>
+            </div>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+                <label className="block text-[11px] font-medium text-stone-700 mb-1.5">Canvas width (px)</label>
+                <input
+                    type="number"
+                    min="1"
+                    max="10000"
+                    value={data.canvas_width}
+                    onChange={(e) => setData('canvas_width', e.target.value)}
+                    className="block w-full rounded-lg border-stone-200 bg-white px-3 py-2 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 tabular-nums"
+                    placeholder="1200"
+                />
+            </div>
+            <div>
+                <label className="block text-[11px] font-medium text-stone-700 mb-1.5">Canvas height (px)</label>
+                <input
+                    type="number"
+                    min="1"
+                    max="10000"
+                    value={data.canvas_height}
+                    onChange={(e) => setData('canvas_height', e.target.value)}
+                    className="block w-full rounded-lg border-stone-200 bg-white px-3 py-2 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 tabular-nums"
+                    placeholder="900"
+                />
+            </div>
+        </div>
+    </div>
+</section>
 
                                 {/* ORDINARY / STANDARD */}
                                 <section className="rounded-xl border border-amber-200/70 bg-gradient-to-br from-amber-50/60 to-amber-50/20 p-4">
@@ -671,78 +751,126 @@ export default function Create({
                                     )}
 
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                        {data.variants.map((wt, idx) => (
-                                            <div key={idx} className="rounded-xl border border-stone-200 bg-white overflow-hidden hover:shadow-md transition-shadow">
-                                                <div className="flex items-center justify-between px-3 py-2 bg-stone-50/70 border-b border-stone-100">
-                                                    <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold uppercase tracking-wide bg-stone-800 text-white">
-                                                        {wt.name}
-                                                    </span>
-                                                    <button
-                                                        type="button"
-                                                        onClick={() => removeWoodType(idx)}
-                                                        className="p-1 rounded-md text-stone-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
-                                                    >
-                                                        <TrashIcon className="h-3.5 w-3.5" />
-                                                    </button>
-                                                </div>
-                                                <div className="p-3 space-y-2">
-                                                    <div>
-                                                        <label className="block text-[10px] font-medium text-stone-600 mb-1">
-                                                            Selling Price <span className="text-rose-500">*</span>
-                                                        </label>
-                                                        <div className="relative">
-                                                            <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-stone-400">₱</span>
-                                                            <input
-                                                                type="number"
-                                                                step="0.01"
-                                                                min="0"
-                                                                value={wt.price}
-                                                                onChange={(e) => updateWoodType(idx, 'price', e.target.value)}
-                                                                className="w-full rounded-lg border-stone-200 bg-stone-50/50 pl-6 pr-2 py-1.5 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 tabular-nums"
-                                                                placeholder="0.00"
-                                                            />
-                                                        </div>
-                                                    </div>
-                                                    <div>
-                                                        <label className="block text-[10px] font-medium text-stone-600 mb-1">
-                                                            Product Photo <span className="text-rose-500">*</span>
-                                                        </label>
-                                                        <label className="flex items-center gap-2 cursor-pointer rounded-lg border border-dashed border-stone-300 bg-stone-50/40 px-2.5 py-1.5 hover:border-[#6F4E37] hover:bg-stone-50 transition-colors">
-                                                            <PhotoIcon className="h-3.5 w-3.5 text-stone-400 shrink-0" />
-                                                            <span className="text-[11px] text-stone-600 truncate">
-                                                                {wt.images?.length ? `${wt.images.length} photo(s) selected` : 'Upload'}
-                                                            </span>
-                                                            <input
-                                                                type="file"
-                                                                accept="image/*"
-                                                                multiple
-                                                                onChange={(e) => {
-                                                                    const files = Array.from(e.target.files || []);
-                                                                    if (files.length) handleWoodImages(idx, files);
-                                                                }}
-                                                                className="hidden"
-                                                            />
-                                                        </label>
-                                                        {(woodPreviews[idx] || []).length > 0 && (
-                                                            <div className="flex flex-wrap gap-1.5 mt-1.5">
-                                                                {(woodPreviews[idx] || []).map((p, pi) => (
-                                                                    <div key={pi} className="relative group/img">
-                                                                        <img src={p} alt="" className="h-10 w-10 object-cover rounded-md border border-stone-200" />
-                                                                        <button
-                                                                            type="button"
-                                                                            onClick={() => removeWoodImage(idx, pi)}
-                                                                            className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-3.5 h-3.5 text-[9px] leading-none opacity-0 group-hover/img:opacity-100 transition-opacity"
-                                                                        >
-                                                                            ×
-                                                                        </button>
-                                                                    </div>
-                                                                ))}
-                                                            </div>
-                                                        )}
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        ))}
+{data.variants.map((wt, idx) => (
+    <div key={idx} className="rounded-xl border border-stone-200 bg-white overflow-hidden hover:shadow-md transition-shadow">
+        <div className="flex items-center justify-between px-3 py-2 bg-stone-50/70 border-b border-stone-100">
+            <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md text-[11px] font-semibold uppercase tracking-wide bg-stone-800 text-white">
+                {wt.name}
+            </span>
+            <button
+                type="button"
+                onClick={() => removeWoodType(idx)}
+                className="p-1 rounded-md text-stone-400 hover:text-rose-600 hover:bg-rose-50 transition-colors"
+            >
+                <TrashIcon className="h-3.5 w-3.5" />
+            </button>
+        </div>
+
+        <div className="p-3 space-y-2">
+            {/* Selling Price */}
+            <div>
+                <label className="block text-[10px] font-medium text-stone-600 mb-1">
+                    Selling Price <span className="text-rose-500">*</span>
+                </label>
+                <div className="relative">
+                    <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-xs text-stone-400">₱</span>
+                    <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={wt.price}
+                        onChange={(e) => updateWoodType(idx, 'price', e.target.value)}
+                        className="w-full rounded-lg border-stone-200 bg-stone-50/50 pl-6 pr-2 py-1.5 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 tabular-nums"
+                        placeholder="0.00"
+                    />
+                </div>
+            </div>
+
+            {/* Finished-Product Photo */}
+            <div>
+                <label className="block text-[10px] font-medium text-stone-600 mb-1">
+                    Product Photo <span className="text-rose-500">*</span>
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer rounded-lg border border-dashed border-stone-300 bg-stone-50/40 px-2.5 py-1.5 hover:border-[#6F4E37] hover:bg-stone-50 transition-colors">
+                    <PhotoIcon className="h-3.5 w-3.5 text-stone-400 shrink-0" />
+                    <span className="text-[11px] text-stone-600 truncate">
+                        {wt.images?.length ? `${wt.images.length} photo(s) selected` : 'Upload'}
+                    </span>
+                    <input
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        onChange={(e) => {
+                            const files = Array.from(e.target.files || []);
+                            if (files.length) handleWoodImages(idx, files);
+                        }}
+                        className="hidden"
+                    />
+                </label>
+                {(woodPreviews[idx] || []).length > 0 && (
+                    <div className="flex flex-wrap gap-1.5 mt-1.5">
+                        {(woodPreviews[idx] || []).map((p, pi) => (
+                            <div key={pi} className="relative group/img">
+                                <img src={p} alt="" className="h-10 w-10 object-cover rounded-md border border-stone-200" />
+                                <button
+                                    type="button"
+                                    onClick={() => removeWoodImage(idx, pi)}
+                                    className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-3.5 h-3.5 text-[9px] leading-none opacity-0 group-hover/img:opacity-100 transition-opacity"
+                                >
+                                    ×
+                                </button>
+                            </div>
+                        ))}
+                    </div>
+                )}
+            </div>
+
+            {/* ─── NEW (Patch 7): Base compositing image ─── */}
+            <div>
+                <label className="block text-[10px] font-medium text-stone-600 mb-1">
+                    Base preview image (transparent PNG)
+                </label>
+                {baseImagePreviews[idx] || wt.base_image_path ? (
+                    <div className="relative group/base">
+                        <img
+                            src={
+                                baseImagePreviews[idx]
+                                    ? baseImagePreviews[idx]
+                                    : `/storage/${wt.base_image_path}`
+                            }
+                            alt="Base preview"
+                            className="w-full h-16 object-contain bg-[repeating-conic-gradient(#f5f5f4_0%_25%,white_0%_50%)] bg-[length:12px_12px] rounded-md border border-stone-200"
+                        />
+                        <button
+                            type="button"
+                            onClick={() => removeVariantBaseImage(idx)}
+                            className="absolute top-1 right-1 bg-rose-500 text-white rounded-full w-4 h-4 text-[10px] leading-none opacity-0 group-hover/base:opacity-100 transition-opacity"
+                        >
+                            ×
+                        </button>
+                    </div>
+                ) : (
+                    <label className="flex items-center gap-2 cursor-pointer rounded-lg border border-dashed border-indigo-300 bg-indigo-50/40 px-2.5 py-1.5 hover:border-indigo-500 hover:bg-indigo-50 transition-colors">
+                        <ArrowsPointingOutIcon className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                        <span className="text-[11px] text-indigo-700 truncate">Upload base PNG</span>
+                        <input
+                            type="file"
+                            accept="image/png,image/webp"
+                            onChange={(e) => {
+                                const f = e.target.files?.[0];
+                                if (f) handleVariantBaseImage(idx, f);
+                            }}
+                            className="hidden"
+                        />
+                    </label>
+                )}
+                <p className="mt-1 text-[10px] text-stone-400 leading-tight">
+                    Same canvas size, transparent background, no designs applied.
+                </p>
+            </div>
+        </div>
+    </div>
+))}
                                     </div>
                                 </section>
 

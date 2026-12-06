@@ -33,6 +33,8 @@ class Product extends Model
         'finish_material_id',
         'assigned_employee_id',   // ← NEW
         'is_opening_stock',
+         'canvas_width',       // ← ADD
+    'canvas_height',      // ← ADD
     ];
 
     protected $casts = [
@@ -49,6 +51,9 @@ class Product extends Model
         'estimated_labor_hours'        => 'decimal:2',
         'standard_finish_surcharge'    => 'decimal:2',
         'is_opening_stock' => 'boolean',
+            'canvas_width'  => 'integer',   // ← ADD
+    'canvas_height' => 'integer',   // ← ADD
+
     ];
 
     public static function boot()

@@ -13,8 +13,8 @@ import {
     TruckIcon,
 } from '@heroicons/react/24/outline';
 import { CheckCircleIcon as SolidCheckCircle } from '@heroicons/react/24/solid';
+import { formatPrice } from '@/Utils/formatPrice';
 
-const formatPrice = (value) => `₱${Number(value).toFixed(2)}`;
 const formatDate = (date) => new Date(date).toLocaleDateString();
 
 const getCustomerName = (order) =>

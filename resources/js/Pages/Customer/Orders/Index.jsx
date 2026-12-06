@@ -1,5 +1,6 @@
 import CustomerLayout from '@/Layouts/CustomerLayout';
 import { Head, Link } from '@inertiajs/react';
+import { formatPrice } from '@/Utils/formatPrice';
 import {
     ShoppingBagIcon,
     CalendarIcon,
@@ -11,9 +12,7 @@ import {
 } from '@heroicons/react/24/outline';
 
 export default function Orders({ orders }) {
-
-    
-        const getStatusIcon = (status) => {
+    const getStatusIcon = (status) => {
         switch (status) {
             case 'delivered':
             case 'completed':
@@ -36,7 +35,6 @@ export default function Orders({ orders }) {
                 return 'bg-yellow-100 text-yellow-800 border-yellow-200';
         }
     };
-
 
     const getPaymentStatusColors = (status) => {
         switch (status) {
@@ -114,8 +112,8 @@ export default function Orders({ orders }) {
                                                             {new Date(order.created_at).toLocaleDateString()}
                                                         </span>
                                                         <span className="flex items-center gap-1">
-                                                            <CurrencyDollarIcon className="h-3.5 w-3.5" />
-                                                            ₱{order.total.toFixed(2)}
+
+                                                            {formatPrice(order.total)}
                                                         </span>
                                                     </div>
                                                 </div>

@@ -14,6 +14,7 @@ import {
     XMarkIcon,
     PlusIcon,
     ExclamationTriangleIcon,
+    CalendarDaysIcon,
 } from '@heroicons/react/24/outline';
 
 const formatPrice = (v) => `₱${Number(v || 0).toLocaleString('en-PH', {
@@ -53,8 +54,26 @@ const RECENT_TITLES = {
     all:   'Recent Expenses (All Time)',
 };
 
+// Format a YYYY-MM-DD string as "Dec 15, 2025" without timezone drift.
+const formatDateLabel = (iso) => {
+    if (!iso) return '';
+    return new Date(`${iso}T00:00:00`).toLocaleDateString('en-PH', {
+        month: 'short', day: 'numeric', year: 'numeric',
+    });
+};
+
+const todayIso = () => {
+    const d = new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+};
+
 export default function Index({
     period = 'month',
+    selectedDate = null,
+    mode = 'period',
     summary,
     expensesByCategory,
     laborByProduct = [],
@@ -63,7 +82,14 @@ export default function Index({
     flash = {},
 }) {
     const [isLoading, setIsLoading] = useState(false);
-    const periodLabel = PERIOD_LABELS[period] ?? '';
+
+    const isDateMode = mode === 'date' && !!selectedDate;
+    const dateLabel  = isDateMode ? formatDateLabel(selectedDate) : null;
+
+    // Hints used across cards – "this month" or "on Dec 15, 2025".
+    const periodLabel = isDateMode
+        ? `on ${dateLabel}`
+        : PERIOD_LABELS[period] ?? '';
 
     const hasCapital = Number(summary.totalCapital || 0) > 0;
 
@@ -75,16 +101,16 @@ export default function Index({
         description: '',
     });
 
-    // If capital gets added while modal is open, close it
     useEffect(() => {
         if (hasCapital) setShowCapitalModal(false);
     }, [hasCapital]);
 
-    const handlePeriodChange = (value) => {
-        if (value === period || isLoading) return;
+    // ── Navigation helpers ──
+    const navigate = (params) => {
+        if (isLoading) return;
         router.get(
             route('manager.finance.index'),
-            { period: value },
+            params,
             {
                 preserveState:  true,
                 preserveScroll: true,
@@ -94,6 +120,33 @@ export default function Index({
             }
         );
     };
+
+    const handlePeriodChange = (value) => {
+        // Clicking a period tab always clears the date filter.
+        if (value === period && !isDateMode) return;
+        navigate({ period: value });
+    };
+
+    const handleDateChange = (e) => {
+        const val = e.target.value;
+        if (!val) {
+            navigate({ period });
+            return;
+        }
+        navigate({ period, date: val });
+    };
+
+    const handleQuickDate = (offsetDays) => {
+        const d = new Date();
+        d.setDate(d.getDate() + offsetDays);
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        const iso = `${y}-${m}-${day}`;
+        navigate({ period, date: iso });
+    };
+
+    const clearDate = () => navigate({ period });
 
     const handleCapitalSubmit = (e) => {
         e.preventDefault();
@@ -142,36 +195,28 @@ export default function Index({
     ];
 
     const moneyInOut = [
-        {
-            label: 'Payments Received',
-            value: summary.totalReceived,
-            icon:  BanknotesIcon,
-            color: 'text-emerald-600',
-        },
-        {
-            label: 'GCash / PayMongo',
-            value: summary.gcashPayments,
-            icon:  CreditCardIcon,
-            color: 'text-blue-600',
-        },
-        {
-            label: 'Cash',
-            value: summary.cashPayments,
-            icon:  BanknotesIcon,
-            color: 'text-amber-600',
-        },
-        {
-            label: 'Outstanding Balances',
-            value: summary.remainingPayments,
-            icon:  ClockIcon,
-            color: 'text-orange-600',
-        },
+        { label: 'Payments Received', value: summary.totalReceived,     icon: BanknotesIcon,  color: 'text-emerald-600' },
+        { label: 'GCash / PayMongo',  value: summary.gcashPayments,     icon: CreditCardIcon, color: 'text-blue-600'    },
+        { label: 'Cash',              value: summary.cashPayments,      icon: BanknotesIcon,  color: 'text-amber-600'   },
+        { label: 'Outstanding Balances', value: summary.remainingPayments, icon: ClockIcon,   color: 'text-orange-600'  },
     ];
 
     const maxTrend = Math.max(
         ...monthlyTrend.map((m) => Math.max(m.income, m.expense, m.labor || 0)),
         1
     );
+
+    const trendTitle = isDateMode
+        ? `7-Day Trend Ending ${dateLabel}`
+        : TREND_TITLES[period] ?? 'Income vs Costs';
+
+    const recentTitle = isDateMode
+        ? `Expenses on ${dateLabel}`
+        : RECENT_TITLES[period] ?? 'Recent Expenses';
+
+    const reportHref = isDateMode
+        ? route('manager.finance.report', { period, date: selectedDate })
+        : route('manager.finance.report', { period });
 
     return (
         <ManagerLayout>
@@ -185,7 +230,7 @@ export default function Index({
                     </div>
                 )}
 
-                {/* Header + Period Filter */}
+                {/* Header + Filters */}
                 <div className="bg-white rounded-xl shadow-sm border border-stone-100 p-6">
                     <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
                         <div>
@@ -198,10 +243,11 @@ export default function Index({
                             </p>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-3 self-start lg:self-auto">
-                            <div className="inline-flex items-center rounded-lg bg-stone-100 p-1">
+                        <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
+                            {/* Period tabs — dimmed in date mode */}
+                            <div className={`inline-flex items-center rounded-lg bg-stone-100 p-1 ${isDateMode ? 'opacity-50' : ''}`}>
                                 {PERIODS.map((p) => {
-                                    const active = p.value === period;
+                                    const active = !isDateMode && p.value === period;
                                     return (
                                         <button
                                             key={p.value}
@@ -213,7 +259,6 @@ export default function Index({
                                                 active
                                                     ? 'bg-white text-[#6F4E37] shadow-sm'
                                                     : 'text-stone-600 hover:text-stone-900',
-                                                isLoading && !active ? 'opacity-60' : '',
                                                 isLoading ? 'cursor-wait' : '',
                                             ].join(' ')}
                                         >
@@ -223,27 +268,96 @@ export default function Index({
                                 })}
                             </div>
 
+                            {/* Date picker */}
+                            <div className="inline-flex items-center gap-1.5">
+                                <div
+                                    className={[
+                                        'relative inline-flex items-center rounded-lg border transition-colors',
+                                        isDateMode
+                                            ? 'border-[#6F4E37] bg-[#6F4E37]/5 ring-2 ring-[#6F4E37]/10'
+                                            : 'border-stone-200 bg-white',
+                                    ].join(' ')}
+                                >
+                                    <CalendarDaysIcon className={`h-4 w-4 ml-2.5 pointer-events-none ${
+                                        isDateMode ? 'text-[#6F4E37]' : 'text-stone-500'
+                                    }`} />
+                                    <input
+                                        type="date"
+                                        value={selectedDate || ''}
+                                        onChange={handleDateChange}
+                                        disabled={isLoading}
+                                        className={`bg-transparent px-2 py-1.5 text-sm focus:outline-none disabled:opacity-60 ${
+                                            isDateMode ? 'text-[#6F4E37] font-medium' : 'text-stone-700'
+                                        }`}
+                                        title="Pick a specific date"
+                                    />
+                                </div>
+
+                                {!isDateMode && (
+                                    <button
+                                        type="button"
+                                        onClick={() => handleQuickDate(0)}
+                                        disabled={isLoading}
+                                        className="inline-flex items-center px-2.5 py-1.5 text-xs font-medium rounded-lg border border-stone-200 bg-white text-stone-700 hover:bg-stone-50 disabled:opacity-60"
+                                        title="Jump to today"
+                                    >
+                                        Today
+                                    </button>
+                                )}
+
+                                {isDateMode && (
+                                    <button
+                                        type="button"
+                                        onClick={clearDate}
+                                        disabled={isLoading}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium rounded-lg border border-rose-200 bg-white text-rose-700 hover:bg-rose-50 disabled:opacity-60"
+                                        title="Clear date filter"
+                                    >
+                                        <XMarkIcon className="h-3.5 w-3.5" />
+                                        Clear
+                                    </button>
+                                )}
+                            </div>
+
                             <button
                                 type="button"
                                 onClick={() => setShowCapitalModal(true)}
-                                className="inline-flex items-center px-4 py-2 bg-emerald-600 text-white text-sm font-medium rounded-lg hover:bg-emerald-700 transition shadow-sm"
+                                className="inline-flex items-center px-3 py-1.5 bg-emerald-600 text-white text-sm font-medium rounded-lg hover:bg-emerald-700 transition shadow-sm"
                             >
-                                <PlusIcon className="h-4 w-4 mr-2" />
+                                <PlusIcon className="h-4 w-4 mr-1.5" />
                                 Add Capital
                             </button>
 
                             <Link
-                                href={route('manager.finance.report', { period })}
-                                className="inline-flex items-center px-4 py-2 bg-[#6F4E37] text-white text-sm font-medium rounded-lg hover:bg-[#5A3E2B] transition shadow-sm"
+                                href={reportHref}
+                                className="inline-flex items-center px-3 py-1.5 bg-[#6F4E37] text-white text-sm font-medium rounded-lg hover:bg-[#5A3E2B] transition shadow-sm"
                             >
-                                <DocumentTextIcon className="h-4 w-4 mr-2" />
-                                View Financial Report
+                                <DocumentTextIcon className="h-4 w-4 mr-1.5" />
+                                View Report
                             </Link>
                         </div>
                     </div>
+
+                    {/* Date-mode banner */}
+                    {isDateMode && (
+                        <div className="mt-4 rounded-lg bg-amber-50 border border-amber-200 px-3 py-2 text-sm text-amber-800 flex items-center gap-2">
+                            <CalendarDaysIcon className="h-4 w-4 shrink-0" />
+                            <span>
+                                Showing figures for <strong>{dateLabel}</strong>. Click a period tab or{' '}
+                                <button
+                                    type="button"
+                                    onClick={clearDate}
+                                    className="underline font-medium hover:text-amber-900"
+                                >
+                                    clear the date
+                                </button>{' '}
+                                to return to the period view.
+                            </span>
+                        </div>
+                    )}
                 </div>
 
-                {/* Initial capital warning banner */}
+                {/* Initial capital warning */}
                 {!hasCapital && (
                     <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 flex items-start gap-3">
                         <ExclamationTriangleIcon className="h-5 w-5 text-amber-600 mt-0.5 shrink-0" />
@@ -280,7 +394,7 @@ export default function Index({
                         ))}
                     </div>
 
-                    {/* Capital summary strip */}
+                    {/* Capital strip */}
                     {hasCapital && (
                         <div className="bg-white rounded-xl shadow-sm border border-emerald-100 p-5 flex items-center justify-between">
                             <div className="flex items-center gap-4">
@@ -302,7 +416,7 @@ export default function Index({
                         </div>
                     )}
 
-                    {/* LABOR COST CARD */}
+                    {/* Labor card */}
                     <div className="bg-white rounded-xl shadow-sm border border-orange-100 p-6">
                         <div className="flex items-start justify-between">
                             <div>
@@ -323,7 +437,7 @@ export default function Index({
                         </div>
                     </div>
 
-                    {/* Money In / Out Row */}
+                    {/* Money In/Out */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                         {moneyInOut.map((card) => (
                             <div key={card.label} className="bg-white rounded-xl shadow-sm border border-stone-100 p-5 flex items-center gap-4">
@@ -345,7 +459,7 @@ export default function Index({
                         <div className="lg:col-span-2 bg-white rounded-xl shadow-sm border border-stone-100 p-6">
                             <div className="flex items-center justify-between mb-4">
                                 <h2 className="text-lg font-semibold text-stone-900">
-                                    {TREND_TITLES[period] ?? 'Income vs Costs'}
+                                    {trendTitle}
                                 </h2>
                                 <div className="flex items-center gap-3 text-xs text-stone-500">
                                     <span className="flex items-center gap-1">
@@ -414,7 +528,7 @@ export default function Index({
                         </div>
                     </div>
 
-                    {/* LABOR VARIANCE TABLE */}
+                    {/* Labor variance */}
                     {laborByProduct.length > 0 && (
                         <div className="bg-white rounded-xl shadow-sm border border-stone-100 overflow-hidden">
                             <div className="px-6 py-4 border-b border-stone-100">
@@ -438,7 +552,7 @@ export default function Index({
                                     </thead>
                                     <tbody className="divide-y divide-stone-100">
                                         {laborByProduct.map((row) => {
-                                            const over = row.variance > 0;
+                                            const over  = row.variance > 0;
                                             const under = row.variance < 0;
                                             return (
                                                 <tr key={row.product_id} className="hover:bg-stone-50/40">
@@ -466,16 +580,16 @@ export default function Index({
                         </div>
                     )}
 
-                    {/* Recent Expenses */}
+                    {/* Recent expenses */}
                     <div className="bg-white rounded-xl shadow-sm border border-stone-100 overflow-hidden">
                         <div className="px-6 py-4 border-b border-stone-100">
                             <h2 className="text-lg font-semibold text-stone-900">
-                                {RECENT_TITLES[period] ?? 'Recent Expenses'}
+                                {recentTitle}
                             </h2>
                         </div>
                         {recentExpenses.length === 0 ? (
                             <div className="p-6 text-sm text-stone-500">
-                                No expenses recorded for this period.
+                                No expenses recorded for this {isDateMode ? 'date' : 'period'}.
                             </div>
                         ) : (
                             <div className="overflow-x-auto">
@@ -528,7 +642,6 @@ export default function Index({
                             className="relative w-full max-w-md bg-white rounded-2xl shadow-xl overflow-hidden"
                             style={{ zIndex: 100000 }}
                         >
-                            {/* Close button — only if not first-time setup */}
                             {hasCapital && (
                                 <button
                                     onClick={() => setShowCapitalModal(false)}
@@ -571,9 +684,7 @@ export default function Index({
                                                 min="0.01"
                                                 autoFocus
                                                 value={capitalForm.data.amount}
-                                                onChange={(e) =>
-                                                    capitalForm.setData('amount', e.target.value)
-                                                }
+                                                onChange={(e) => capitalForm.setData('amount', e.target.value)}
                                                 className="block w-full rounded-lg border-stone-200 bg-stone-50/50 pl-7 pr-4 py-2.5 text-sm focus:border-[#6F4E37] focus:ring-1 focus:ring-[#6F4E37]"
                                                 placeholder="0.00"
                                                 required
@@ -594,9 +705,7 @@ export default function Index({
                                         <input
                                             type="text"
                                             value={capitalForm.data.description}
-                                            onChange={(e) =>
-                                                capitalForm.setData('description', e.target.value)
-                                            }
+                                            onChange={(e) => capitalForm.setData('description', e.target.value)}
                                             className="block w-full rounded-lg border-stone-200 bg-stone-50/50 px-4 py-2.5 text-sm focus:border-[#6F4E37] focus:ring-1 focus:ring-[#6F4E37]"
                                             placeholder={
                                                 hasCapital

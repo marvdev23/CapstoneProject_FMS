@@ -19,8 +19,8 @@ import {
     BanknotesIcon,
     PencilIcon,
     PlusIcon,
-    UserCircleIcon,   // ← NEW
-    WrenchIcon,       // ← NEW
+    UserCircleIcon,
+    WrenchIcon,
 } from '@heroicons/react/24/outline';
 import { StarIcon } from '@heroicons/react/24/solid';
 import WoodTypePickerModal from '@/Components/WoodTypePickerModal';
@@ -122,7 +122,7 @@ export default function Edit({
     woodMaterials = [],
     finishMaterials = [],
     employees = [],
-    productionRuns = [],     // ← NEW
+    productionRuns = [],
 }) {
     // ── Seed wood types from existing variants ──
     const initialWoodTypes = (product.variants || []).map((v, i) => ({
@@ -135,6 +135,8 @@ export default function Edit({
         sort_order: v.sort_order ?? i,
         images: [],
         delete_images: [],
+        base_image: null,                 // ← NEW: new upload (if any)
+        base_image_path: v.base_image_path, // ← NEW: stored path for display
     }));
 
     // ── Seed furniture parts + designs from existing data ──
@@ -159,7 +161,7 @@ export default function Edit({
             is_default: !!d.is_default,
             is_active: d.is_active !== false,
             additional_cost: d.additional_cost ?? 0,
-            additional_labor_cost: d.additional_labor_cost ?? 0,   // ← NEW
+            additional_labor_cost: d.additional_labor_cost ?? 0,
             sort_order: d.sort_order ?? j,
             image: null,
             existing_image_path: d.image_path,
@@ -167,7 +169,7 @@ export default function Edit({
         })),
     }));
 
-       const { data, setData, post, processing, errors } = useForm({
+    const { data, setData, post, processing, errors } = useForm({
         _method: 'put',
         category_id:    product.category_id ?? '',
         name:           product.name ?? '',
@@ -176,8 +178,10 @@ export default function Edit({
         status:         product.status ?? 'active',
         standard_finish_surcharge: product.standard_finish_surcharge ?? '',
         finish_material_id:        product.finish_material_id ?? '',
-        labor_cost:                product.labor_cost ?? '',                       // ← NEW
-        assigned_employee_id:      product.assigned_employee_id ?? '',             // ← NEW
+        labor_cost:                product.labor_cost ?? '',
+        assigned_employee_id:      product.assigned_employee_id ?? '',
+        canvas_width:              product.canvas_width ?? '',   // ← NEW
+        canvas_height:             product.canvas_height ?? '',  // ← NEW
         variants:       initialWoodTypes,
         parts:          initialParts,
     });
@@ -185,7 +189,8 @@ export default function Edit({
     const [isPickerOpen, setIsPickerOpen] = useState(false);
     const [woodPreviews, setWoodPreviews] = useState({});
     const [designPreviews, setDesignPreviews] = useState({});
-    const [productionModalOpen, setProductionModalOpen] = useState(false);   // ← NEW
+    const [baseImagePreviews, setBaseImagePreviews] = useState({});   // ← NEW
+    const [productionModalOpen, setProductionModalOpen] = useState(false);
 
     // Auto-expand first part if exists
     const [expandedParts, setExpandedParts] = useState(() => initialParts.length > 0 ? { 0: true } : {});
@@ -208,6 +213,8 @@ export default function Edit({
                 sort_order: next.length,
                 images: [],
                 delete_images: [],
+                base_image: null,          // ← NEW
+                base_image_path: null,     // ← NEW
             });
         }
         setData('variants', next);
@@ -217,9 +224,19 @@ export default function Edit({
         const next = [...data.variants];
         next.splice(idx, 1);
         setData('variants', next);
+
         const p = { ...woodPreviews };
         delete p[idx];
         setWoodPreviews(p);
+
+        // ← NEW: shift base image previews so remaining variants stay aligned
+        const bp = {};
+        Object.keys(baseImagePreviews).forEach((k) => {
+            const i = Number(k);
+            if (i < idx) bp[i] = baseImagePreviews[k];
+            else if (i > idx) bp[i - 1] = baseImagePreviews[k];
+        });
+        setBaseImagePreviews(bp);
     };
 
     const updateWoodType = (idx, field, value) => {
@@ -253,6 +270,30 @@ export default function Edit({
         const next = [...data.variants];
         next[idx].delete_images = [...(next[idx].delete_images || []), imageId];
         setData('variants', next);
+    };
+
+    // ── NEW: base compositing image handlers ──
+    const handleVariantBaseImage = (idx, file) => {
+        const next = [...data.variants];
+        next[idx].base_image = file;
+        setData('variants', next);
+        const p = { ...baseImagePreviews };
+        p[idx] = URL.createObjectURL(file);
+        setBaseImagePreviews(p);
+    };
+
+    const removeVariantBaseImage = (idx) => {
+        const next = [...data.variants];
+        next[idx].base_image = null;
+        if (next[idx].base_image_path) {
+            next[idx].base_image_path = null;
+            next[idx].remove_base_image = true;
+        }
+        setData('variants', next);
+
+        const p = { ...baseImagePreviews };
+        delete p[idx];
+        setBaseImagePreviews(p);
     };
 
     /* ── Part handlers ── */
@@ -358,7 +399,7 @@ export default function Edit({
                 name: '',
                 image: null,
                 additional_cost: 0,
-                additional_labor_cost: 0,   // ← NEW
+                additional_labor_cost: 0,
                 is_default: designs.length === 0,
                 is_active: true,
                 sort_order: designs.length,
@@ -373,7 +414,7 @@ export default function Edit({
         if (next[partIdx].designs.length > 0 && !next[partIdx].designs.some((d) => d.is_default)) {
             next[partIdx].designs[0].is_default = true;
             next[partIdx].designs[0].additional_cost = 0;
-            next[partIdx].designs[0].additional_labor_cost = 0;   // ← NEW
+            next[partIdx].designs[0].additional_labor_cost = 0;
         }
         setData('parts', next);
 
@@ -397,7 +438,7 @@ export default function Edit({
                 d.is_default = i === designIdx;
                 if (i === designIdx) {
                     d.additional_cost = 0;
-                    d.additional_labor_cost = 0;   // ← NEW
+                    d.additional_labor_cost = 0;
                 }
             });
         } else {
@@ -422,6 +463,12 @@ export default function Edit({
         if (data.variants.length === 0) { alert('Please add at least one wood type.'); return; }
         for (const wt of data.variants) {
             if (wt.price === '' || wt.price === null) { alert(`Wood type "${wt.name}" needs a price.`); return; }
+
+            // ← NEW: base image requires canvas dims
+            if (wt.base_image && (data.canvas_width === '' || data.canvas_height === '')) {
+                alert(`Set the preview canvas width and height before uploading a base image for "${wt.name}".`);
+                return;
+            }
         }
 
         if (data.parts.length === 0) { alert('Please add at least one furniture part.'); return; }
@@ -470,7 +517,7 @@ export default function Edit({
             }
         }
 
-               // stock_quantity is intentionally NOT sent — production runs manage it.
+        // stock_quantity is intentionally NOT sent — production runs manage it.
         post(route('admin.products.update', product.id), { forceFormData: true });
     };
 
@@ -579,7 +626,7 @@ export default function Edit({
                                         </select>
                                     </div>
 
-                                    {/* ─── NEW: Base Labor Cost ─── */}
+                                    {/* ─── Base Labor Cost ─── */}
                                     <div>
                                         <label className="block text-sm font-medium text-stone-700 mb-1.5">
                                             Base Labor Cost <span className="text-rose-500">*</span>
@@ -602,7 +649,7 @@ export default function Edit({
                                         </p>
                                     </div>
 
-                                    {/* ─── NEW: Assigned Employee ─── */}
+                                    {/* ─── Assigned Employee ─── */}
                                     <div>
                                         <label className="block text-sm font-medium text-stone-700 mb-1.5">
                                             Assigned Employee
@@ -638,6 +685,47 @@ export default function Edit({
                                                 rows="2"
                                                 className="block w-full rounded-lg border-stone-200 bg-stone-50/60 pl-9 pr-4 py-2.5 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 transition-shadow resize-none"
                                             />
+                                        </div>
+                                    </div>
+
+                                    {/* ─── NEW: Live Preview Canvas ─── */}
+                                    <div className="md:col-span-2 rounded-xl border border-indigo-200/70 bg-indigo-50/40 p-4">
+                                        <div className="flex items-center gap-2 mb-3">
+                                            <div className="h-7 w-7 rounded-lg bg-indigo-100 flex items-center justify-center">
+                                                <ArrowsPointingOutIcon className="h-4 w-4 text-indigo-700" />
+                                            </div>
+                                            <div>
+                                                <h2 className="text-sm font-semibold text-indigo-900">Live Preview Canvas</h2>
+                                                <p className="text-[11px] text-indigo-800/70">
+                                                    Fixed pixel size that every base image and design layer must match. Used for the customer's live composite.
+                                                </p>
+                                            </div>
+                                        </div>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                                            <div>
+                                                <label className="block text-[11px] font-medium text-stone-700 mb-1.5">Canvas width (px)</label>
+                                                <input
+                                                    type="number"
+                                                    min="1"
+                                                    max="10000"
+                                                    value={data.canvas_width}
+                                                    onChange={(e) => setData('canvas_width', e.target.value)}
+                                                    className="block w-full rounded-lg border-stone-200 bg-white px-3 py-2 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 tabular-nums"
+                                                    placeholder="1200"
+                                                />
+                                            </div>
+                                            <div>
+                                                <label className="block text-[11px] font-medium text-stone-700 mb-1.5">Canvas height (px)</label>
+                                                <input
+                                                    type="number"
+                                                    min="1"
+                                                    max="10000"
+                                                    value={data.canvas_height}
+                                                    onChange={(e) => setData('canvas_height', e.target.value)}
+                                                    className="block w-full rounded-lg border-stone-200 bg-white px-3 py-2 text-sm focus:border-[#6F4E37] focus:ring-2 focus:ring-[#6F4E37]/10 tabular-nums"
+                                                    placeholder="900"
+                                                />
+                                            </div>
                                         </div>
                                     </div>
                                 </section>
@@ -750,6 +838,50 @@ export default function Edit({
                                                                     ))}
                                                                 </div>
                                                             )}
+                                                        </div>
+
+                                                        {/* ─── NEW: Base compositing image ─── */}
+                                                        <div>
+                                                            <label className="block text-[10px] font-medium text-stone-600 mb-1">
+                                                                Base preview image (transparent PNG)
+                                                            </label>
+                                                            {baseImagePreviews[idx] || wt.base_image_path ? (
+                                                                <div className="relative group/base">
+                                                                    <img
+                                                                        src={
+                                                                            baseImagePreviews[idx]
+                                                                                ? baseImagePreviews[idx]
+                                                                                : `/storage/${wt.base_image_path}`
+                                                                        }
+                                                                        alt="Base preview"
+                                                                        className="w-full h-16 object-contain bg-[repeating-conic-gradient(#f5f5f4_0%_25%,white_0%_50%)] bg-[length:12px_12px] rounded-md border border-stone-200"
+                                                                    />
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => removeVariantBaseImage(idx)}
+                                                                        className="absolute top-1 right-1 bg-rose-500 text-white rounded-full w-4 h-4 text-[10px] leading-none opacity-0 group-hover/base:opacity-100 transition-opacity"
+                                                                    >
+                                                                        ×
+                                                                    </button>
+                                                                </div>
+                                                            ) : (
+                                                                <label className="flex items-center gap-2 cursor-pointer rounded-lg border border-dashed border-indigo-300 bg-indigo-50/40 px-2.5 py-1.5 hover:border-indigo-500 hover:bg-indigo-50 transition-colors">
+                                                                    <ArrowsPointingOutIcon className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                                                                    <span className="text-[11px] text-indigo-700 truncate">Upload base PNG</span>
+                                                                    <input
+                                                                        type="file"
+                                                                        accept="image/png,image/webp"
+                                                                        onChange={(e) => {
+                                                                            const f = e.target.files?.[0];
+                                                                            if (f) handleVariantBaseImage(idx, f);
+                                                                        }}
+                                                                        className="hidden"
+                                                                    />
+                                                                </label>
+                                                            )}
+                                                            <p className="mt-1 text-[10px] text-stone-400 leading-tight">
+                                                                Same canvas size, transparent background, no designs applied.
+                                                            </p>
                                                         </div>
                                                     </div>
                                                 </div>
@@ -981,7 +1113,7 @@ export default function Edit({
                                                                                                     )}
                                                                                                 </div>
 
-                                                                                                {/* ── NEW: Add. Labor Cost ── */}
+                                                                                                {/* ── Add. Labor Cost ── */}
                                                                                                 <div>
                                                                                                     {design.is_default ? (
                                                                                                         <div className="flex items-center justify-between text-[11px] px-2 py-1.5 bg-stone-50 rounded-md border border-stone-100">
@@ -1042,7 +1174,7 @@ export default function Edit({
                             </form>
                         </div>
                     </div>
-                               </div>
+                </div>
 
                 {/* ── Production History ── */}
                 {productionRuns.length > 0 && (
@@ -1116,12 +1248,20 @@ export default function Edit({
                 )}
             </div>
 
-        {/* ── Production Modal ── */}
-        <ProductionModal
-            product={product}
-            isOpen={productionModalOpen}
-            onClose={() => setProductionModalOpen(false)}
-        />
-    </AdminLayout>
-);
+            {/* ── Production Modal ── */}
+            <ProductionModal
+                product={product}
+                isOpen={productionModalOpen}
+                onClose={() => setProductionModalOpen(false)}
+            />
+
+            <WoodTypePickerModal
+                isOpen={isPickerOpen}
+                onClose={() => setIsPickerOpen(false)}
+                woods={woodMaterials}
+                alreadySelectedIds={alreadySelectedIds}
+                onConfirm={handleAddWoods}
+            />
+        </AdminLayout>
+    );
 }

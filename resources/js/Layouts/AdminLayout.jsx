@@ -1,4 +1,4 @@
-import { useState, useEffect, Fragment } from 'react';
+import { useState, useEffect, Fragment, useRef } from 'react';
 import { Head, Link, usePage, router } from '@inertiajs/react';
 import { Transition, Dialog } from '@headlessui/react';
 import ApplicationLogo from '@/Components/ApplicationLogo';
@@ -28,10 +28,12 @@ import {
     DocumentTextIcon,
     QuestionMarkCircleIcon,
     ExclamationTriangleIcon,
-    ArrowsPointingOutIcon,        // ← NEW
+    ArrowsPointingOutIcon,
+    ClipboardDocumentCheckIcon,
 } from '@heroicons/react/24/outline';
 
 const STORAGE_KEY = 'admin_sidebar_expanded';
+const APPROVAL_POLL_MS = 30_000; // 30 s
 
 export default function AdminLayout({ children, title = 'Admin Dashboard' }) {
     const { auth } = usePage().props;
@@ -40,6 +42,61 @@ export default function AdminLayout({ children, title = 'Admin Dashboard' }) {
     const [sidebarOpen, setSidebarOpen] = useState(false);
     const [showLogoutModal, setShowLogoutModal] = useState(false);
 
+    /* ── Pending customization approvals (sidebar badge) ── */
+    const [pendingApprovals, setPendingApprovals] = useState(0);
+    const pollRef = useRef(null);
+
+    useEffect(() => {
+        if (!user || user.role?.slug !== 'admin') return;
+
+        let cancelled = false;
+
+        const fetchCount = async () => {
+            // Don't poll when the tab is hidden — saves requests
+            if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+            try {
+                const res = await fetch(
+                    route('admin.customization-approvals.pending-count'),
+                    {
+                        headers: { Accept: 'application/json' },
+                        credentials: 'same-origin',
+                        cache: 'no-store',
+                    }
+                );
+                if (!res.ok) return;
+                const data = await res.json();
+                if (!cancelled) setPendingApprovals(Number(data.count) || 0);
+            } catch (_) {
+                // silent — network blips shouldn't break the page
+            }
+        };
+
+        // 1. Initial fetch on mount
+        fetchCount();
+
+        // 2. Background poll
+        pollRef.current = setInterval(fetchCount, APPROVAL_POLL_MS);
+
+        // 3. Refresh right after every Inertia navigation
+        //    (e.g. admin approves an item → back() → count refreshes instantly)
+        const offNavigate = router.on('navigate', () => {
+            setTimeout(fetchCount, 300);
+        });
+
+        // 4. Refresh when the tab becomes visible again
+        const onVisibility = () => {
+            if (document.visibilityState === 'visible') fetchCount();
+        };
+        document.addEventListener('visibilitychange', onVisibility);
+
+        return () => {
+            cancelled = true;
+            if (pollRef.current) clearInterval(pollRef.current);
+            offNavigate();
+            document.removeEventListener('visibilitychange', onVisibility);
+        };
+    }, [user?.id]);
+
     const navigationGroups = [
         {
             key: 'main',
@@ -47,6 +104,12 @@ export default function AdminLayout({ children, title = 'Admin Dashboard' }) {
             items: [
                 { name: 'Dashboard', href: route('admin.dashboard'), icon: HomeIcon },
                 { name: 'Orders', href: route('admin.orders.index'), icon: ShoppingBagIcon },
+                {
+                    name: 'Customization Approvals',
+                    href: route('admin.customization-approvals.index'),
+                    icon: ClipboardDocumentCheckIcon,
+                    badgeKey: 'pending-approvals', // ← drives the red pill
+                },
             ],
         },
         {
@@ -57,7 +120,6 @@ export default function AdminLayout({ children, title = 'Admin Dashboard' }) {
                 { name: 'Suppliers', href: route('admin.suppliers.index'), icon: TruckIcon },
                 { name: 'Material Requests', href: route('admin.material-requests.index'), icon: ClipboardDocumentListIcon },
                 { name: 'Purchase Orders', href: route('admin.purchase-orders.index'), icon: DocumentTextIcon },
-                // { name: 'Stock In', href: route('admin.stock-in.index'), icon: ArrowUpTrayIcon },
             ],
         },
         {
@@ -65,41 +127,29 @@ export default function AdminLayout({ children, title = 'Admin Dashboard' }) {
             label: 'Products',
             items: [
                 { name: 'Categories', href: route('admin.product-categories.index'), icon: FolderIcon },
-                // { name: 'Standard Sizes', href: route('admin.product-size-templates.index'), icon: ArrowsPointingOutIcon },   // ← NEW
                 { name: 'Products', href: route('admin.products.index'), icon: ShoppingBagIcon },
-
             ],
         },
         {
-    key: 'delivery',
-    label: 'Delivery',
-    items: [
-        { name: 'Delivery Fee Tiers', href: route('admin.delivery-fee-tiers.index'), icon: MapPinIcon },
-        { name: 'Deliveries',         href: route('admin.deliveries.index'),          icon: TruckIcon  },
-    ],
-},
+            key: 'delivery',
+            label: 'Delivery',
+            items: [
+                { name: 'Delivery Fee Tiers', href: route('admin.delivery-fee-tiers.index'), icon: MapPinIcon },
+                { name: 'Deliveries', href: route('admin.deliveries.index'), icon: TruckIcon },
+            ],
+        },
         {
             key: 'hr',
             label: 'Employee Management',
             items: [
                 { name: 'Employees', href: route('admin.employees.index'), icon: UserGroupIcon },
-                // { name: 'Attendance', href: route('admin.attendance.index'), icon: ClockIcon },
-                // { name: 'Scan QR', href: route('admin.attendance.scan'), icon: CameraIcon },
-                // { name: 'Payroll', href: route('admin.payrolls.index'), icon: BanknotesIcon },
             ],
         },
-        // {
-        //     key: 'help',
-        //     label: 'Help',
-        //     items: [
-        //         { name: 'Material Calculation', href: route('admin.help.material-calculation'), icon: QuestionMarkCircleIcon },
-        //     ],
-        // },
         {
             key: 'system',
-            label: ' System & Reports',
+            label: 'System & Reports',
             items: [
-                { name: ' Report', href: route('admin.reports.dashboard'), icon: ChartBarIcon },
+                { name: 'Report', href: route('admin.reports.dashboard'), icon: ChartBarIcon },
                 { name: 'User Management', href: route('admin.users.index'), icon: UsersIcon },
             ],
         },
@@ -159,11 +209,16 @@ export default function AdminLayout({ children, title = 'Admin Dashboard' }) {
         );
     }
 
-    // ✨ Clean nav item
+    // ✨ Nav items, with pending-approval badge support
     const renderNavItems = (items, mobile = false) =>
         items.map((item) => {
             const Icon = item.icon;
             const isActive = isItemActive(item);
+
+            // Resolve badge count for this item (only Customization Approvals has one today)
+            const badgeCount =
+                item.badgeKey === 'pending-approvals' ? pendingApprovals : 0;
+
             return (
                 <Link
                     key={item.name}
@@ -186,7 +241,17 @@ export default function AdminLayout({ children, title = 'Admin Dashboard' }) {
                             isActive ? 'text-white' : 'text-gray-400 group-hover:text-white'
                         }`}
                     />
-                    <span className="truncate">{item.name}</span>
+                    <span className="truncate flex-1">{item.name}</span>
+
+                    {/* ── Pending-approval badge ── */}
+                    {badgeCount > 0 && (
+                        <span
+                            className="ml-auto inline-flex items-center justify-center min-w-[1.25rem] h-5 px-1.5 rounded-full bg-red-500 text-white text-[10px] font-bold tabular-nums ring-2 ring-red-500/30 shadow-sm animate-pulse-subtle"
+                            title={`${badgeCount} pending approval${badgeCount === 1 ? '' : 's'}`}
+                        >
+                            {badgeCount > 99 ? '99+' : badgeCount}
+                        </span>
+                    )}
                 </Link>
             );
         });
@@ -235,10 +300,14 @@ export default function AdminLayout({ children, title = 'Admin Dashboard' }) {
                         <div className="flex items-center space-x-3">
                             <button
                                 onClick={() => setSidebarOpen(!sidebarOpen)}
-                                className="p-2 rounded-md text-gray-700 hover:text-gray-900 hover:bg-white/20 focus:outline-none transition-colors duration-200 lg:hidden"
+                                className="relative p-2 rounded-md text-gray-700 hover:text-gray-900 hover:bg-white/20 focus:outline-none transition-colors duration-200 lg:hidden"
                             >
                                 <span className="sr-only">Open sidebar</span>
                                 <Bars3Icon className="h-6 w-6" />
+                                {/* Red dot so the admin notices pending approvals from any screen */}
+                                {pendingApprovals > 0 && (
+                                    <span className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-[#D4B8A0]" />
+                                )}
                             </button>
                             <Link href="/" className="flex items-center space-x-2 lg:space-x-3">
                                 <ApplicationLogo className="block h-16 w-auto" />

@@ -18,9 +18,6 @@ class WebhookController extends Controller
         $this->orderService = $orderService;
     }
 
-    /**
-     * Handle incoming PayMongo webhooks.
-     */
     public function handlePayMongo(Request $request)
     {
         // $this->verifySignature($request);
@@ -47,9 +44,6 @@ class WebhookController extends Controller
         return response()->json(['status' => 'success'], 200);
     }
 
-    /**
-     * Handle successful payment.
-     */
     private function handlePaymentPaid($payload)
     {
         $sessionId = $payload['data']['attributes']['data']['id'] ?? null;
@@ -71,12 +65,12 @@ class WebhookController extends Controller
         $source = $metadata['source'] ?? 'web';
 
         // ────────────────────────────────────────────────────────
-        // KIOSK PAYMENT
+        // KIOSK PAYMENT (always full payment, no % logic needed)
         // ────────────────────────────────────────────────────────
         if ($source === 'kiosk') {
             $kioskId = $metadata['kiosk_id'] ?? null;
-            $cached = Cache::get('paymongo_kiosk:' . $sessionId);
-            
+            $cached  = Cache::get('paymongo_kiosk:' . $sessionId);
+
             if (!$cached) {
                 Log::warning('Webhook: Kiosk session cache expired or missing', ['session_id' => $sessionId]);
                 return;
@@ -104,7 +98,7 @@ class WebhookController extends Controller
                 'notes'            => $metadata['notes'] ?? null,
                 'delivery_fee'     => (float) ($metadata['delivery_fee'] ?? 0),
                 'delivery_zone'    => $metadata['delivery_zone'] ?? null,
-                
+
                 'status'           => 'accepted',
                 'payment_status'   => 'paid',
                 'payment_method'   => 'paymongo',
@@ -119,7 +113,7 @@ class WebhookController extends Controller
         }
 
         // ────────────────────────────────────────────────────────
-        // WEB / MOBILE PAYMENT
+        // WEB / MOBILE PAYMENT (supports 50%–100% downpayment)
         // ────────────────────────────────────────────────────────
         $userId = $metadata['user_id'] ?? null;
         if (!$userId) {
@@ -141,7 +135,7 @@ class WebhookController extends Controller
         }
 
         $paymentType = $metadata['payment_type'] ?? 'down_payment';
-        
+
         // Calculate total for amount_to_pay
         $subtotal = 0.0;
         foreach ($cartItems as $c) {
@@ -152,7 +146,25 @@ class WebhookController extends Controller
         }
         $deliveryFee = (float) ($metadata['delivery_fee'] ?? 0);
         $total = round($subtotal + $deliveryFee, 2);
-        $paymentAmount = ($paymentType === 'down_payment') ? $total * 0.5 : $total;
+
+        // ═══════════════════════════════════════════════════════════════
+        //  Flexible downpayment (50%–100%)
+        //  - full_payment  → 100%
+        //  - down_payment  → saved percent, clamped to 50–100
+        //  - prefer $metadata['downpayment_amount'] when present
+        // ═══════════════════════════════════════════════════════════════
+        $downpaymentPercent = (float) ($metadata['downpayment_percent'] ?? 50);
+
+        if ($paymentType === 'full_payment') {
+            $paymentAmount = $total;
+        } else {
+            $clampedPercent = min(100, max(50, $downpaymentPercent));
+            $paymentAmount  = $total * ($clampedPercent / 100);
+        }
+
+        if (isset($metadata['downpayment_amount']) && $metadata['downpayment_amount'] !== null) {
+            $paymentAmount = (float) $metadata['downpayment_amount'];
+        }
 
         $this->orderService->createFromCartItems($cartItems, [
             'source'           => 'web',
@@ -163,7 +175,7 @@ class WebhookController extends Controller
             'notes'            => $metadata['notes'] ?? null,
             'delivery_fee'     => $deliveryFee,
             'delivery_zone'    => $metadata['delivery_zone'] ?? null,
-            
+
             'status'           => 'accepted',
             'payment_status'   => ($paymentType === 'full_payment') ? 'paid' : 'partially_paid',
             'payment_method'   => 'paymongo',
@@ -172,7 +184,13 @@ class WebhookController extends Controller
             'transaction_id'   => $sessionId,
         ]);
 
-        Log::info('Webhook: Web order created successfully', ['session_id' => $sessionId]);
+        Log::info('Webhook: Web order created successfully', [
+            'session_id'          => $sessionId,
+            'payment_type'        => $paymentType,
+            'downpayment_percent' => $downpaymentPercent,
+            'total'               => $total,
+            'payment_amount'      => $paymentAmount,
+        ]);
     }
 
     private function handlePaymentFailed($payload)

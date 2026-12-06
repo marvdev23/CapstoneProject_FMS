@@ -1,7 +1,7 @@
 <?php
 
 namespace App\Http\Controllers\DeliveryDriver;
-
+use App\Services\NotificationService;
 use App\Http\Controllers\Controller;
 use App\Events\Payment\RemainingBalanceCollected;
 use App\Models\Delivery;
@@ -44,7 +44,7 @@ public function show(Delivery $delivery)
     ]);
 }
 
-  public function updateStatus(Request $request, Delivery $delivery)
+public function updateStatus(Request $request, Delivery $delivery)
 {
     if ($delivery->driver_id !== Auth::id()) {
         abort(403);
@@ -66,7 +66,9 @@ public function show(Delivery $delivery)
         ]);
     }
 
-    // ── Apply the new status ──
+    // ── Capture BEFORE any mutation ──
+    $oldStatus = $delivery->status;
+
     if ($validated['status'] === 'picked_up') {
         $delivery->picked_up_at = now();
         $delivery->status       = 'picked_up';
@@ -74,40 +76,39 @@ public function show(Delivery $delivery)
     } elseif ($validated['status'] === 'delivered') {
         $delivery->delivered_at = now();
 
-        // Has the customer already paid the full amount?
-        // (e.g. GCash / PayMongo / card online, or previously collected balance)
         $totalPaid = $delivery->order->payments()
             ->where('status', 'paid')
             ->sum('amount');
-
         $remaining = max(0, (float) $delivery->order->total - (float) $totalPaid);
 
         if ($remaining <= 0.01) {
-            // ✅ Fully paid — complete the order and the delivery immediately.
             $delivery->order->update([
                 'status'         => 'completed',
                 'payment_status' => 'paid',
             ]);
             $delivery->status = 'completed';
         } else {
-            // 💰 Outstanding balance — driver must collect before completion.
-            // Order stays at 'delivered'; driver Show page shows Collect panel.
             $delivery->order->update(['status' => 'delivered']);
             $delivery->status = 'delivered';
         }
 
     } else {
-        // failed (or any future status)
         $delivery->status = $validated['status'];
     }
 
-    // ── Store proof image (if any) ──
     if ($request->hasFile('proof_image')) {
         $path = $request->file('proof_image')->store('delivery_proofs', 'public');
         $delivery->proof_image = $path;
     }
 
     $delivery->save();
+
+    // ── Notify the customer about the delivery status change ──
+    app(NotificationService::class)->notifyDeliveryStatusChanged(
+        $delivery->fresh(['order']),
+        $oldStatus,
+        $delivery->status
+    );
 
     $message = $delivery->status === 'completed'
         ? 'Order fully paid — delivery and order marked as completed.'
@@ -117,6 +118,7 @@ public function show(Delivery $delivery)
         ->route('driver.deliveries.show', $delivery->id)
         ->with('success', $message);
 }
+
 
 
 
